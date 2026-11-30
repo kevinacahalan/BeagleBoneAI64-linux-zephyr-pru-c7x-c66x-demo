@@ -9,7 +9,8 @@
 #   - ai64 and ai64-demo on PATH, the ICSSG, R5F, and DSP firmwares in
 #     /lib/firmware
 #   - the patched pru_rproc and ti_k3_r5_remoteproc, so the kernel loads them
-#     instead of the stock modules
+#     instead of the stock modules, and the demo's ai64_la, which ai64-demo
+#     loads
 #   - the demo overlay on the default extlinux label, in place of the stock
 #     P9.25 PWM overlay (both mux ball W26)
 #   - a udev rule that makes /dev/rpmsg* usable by the dialout group
@@ -63,9 +64,11 @@ find_artifact() {
 KREL=$(uname -r)
 AI64=$(find_artifact ai64 linux-app/ai64)
 DEMO=$(find_artifact ai64-demo beagle-linux/scripts/ai64-demo)
-# The ICSSG images: ICSSG0 the PWM project, ICSSG1 the multicore scheduler.
+# The ICSSG images: ICSSG0 the PWM project, ICSSG1 the logic analyzer, and
+# the multicore scheduler ICSSG1 can run instead (extra-demos/).
 declare -A ICSSG
-for f in ai64-icssg{0,1}-{pru,rtu,txpru}{0,1}.elf; do
+for f in ai64-icssg0-{pru,rtu,txpru}{0,1}.elf ai64-la-pru0.elf ai64-la-rtu{0,1}.elf \
+	ai64-mcs-{pru,rtu,txpru}{0,1}.elf; do
 	ICSSG[$f]=$(find_artifact "$f" "pru/build/$f")
 done
 declare -A R5
@@ -75,12 +78,13 @@ for core in r5f0_0 r5f0_1 r5f1_0 r5f1_1; do
 done
 PRU_KO=$(find_artifact pru_rproc.ko beagle-linux/kernel/pru_rproc/pru_rproc.ko)
 R5_KO=$(find_artifact ti_k3_r5_remoteproc.ko beagle-linux/kernel/k3_r5_rproc/ti_k3_r5_remoteproc.ko)
+LA_KO=$(find_artifact ai64_la.ko beagle-linux/kernel/ai64_la/ai64_la.ko)
 DTBO=$(find_artifact "$OVERLAY" "beagle-linux/overlays/$OVERLAY")
 C66X=$(find_artifact ai64-c66x.elf dsp/build/ai64-c66x.elf)
 C7X=$(find_artifact ai64-c7x.elf dsp/build/ai64-c7x.elf)
 
 # The modules have to be built for this kernel.
-for ko in "$PRU_KO" "$R5_KO"; do
+for ko in "$PRU_KO" "$R5_KO" "$LA_KO"; do
 	if ! grep -aq "vermagic=$KREL " "$ko"; then
 		echo "$ko was not built for $KREL." >&2
 		echo "On the PC: AI64_SSH=USER@BOARD ./beagle-linux/scripts/build.sh kmod && ./beagle-linux/scripts/build.sh bundle," >&2
@@ -122,9 +126,10 @@ if ! command -v tmux >/dev/null 2>&1; then
 	fi
 fi
 
-echo "pru_rproc and ti_k3_r5_remoteproc for $KREL"
+echo "pru_rproc, ti_k3_r5_remoteproc, and ai64_la for $KREL"
 install -D -m 0644 "$PRU_KO" "/lib/modules/$KREL/updates/pru_rproc.ko"
 install -D -m 0644 "$R5_KO" "/lib/modules/$KREL/updates/ti_k3_r5_remoteproc.ko"
+install -D -m 0644 "$LA_KO" "/lib/modules/$KREL/updates/ai64_la.ko"
 depmod "$KREL"
 
 echo "overlay"

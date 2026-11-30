@@ -20,7 +20,15 @@ static const struct {
 	{ "erpc", erpc_main, "erpc [core] <rpmsg-dev> <fifo>  an R5F core's window (core: r5f0_0 ...)" },
 	{ "peer", peer_main, "peer <label> <rpmsg-dev> <fifo>  the rtu0 window" },
 	{ "pwm", pwm_main, "pwm [seconds|once]        the four PWM generators (the pwm window)" },
-	{ "sched", sched_main, "sched [seconds|once]      ICSSG1's multicore scheduler (the sched window)" },
+	{ "la", la_main,
+	  "la [seconds|once|lines]   ICSSG1's logic analyzer: every channel (the la window)\n"
+	  "  la mode [<rate> [ch ...|all]]  PRU0's rate (125 ... 1.25 MS/s) and channels, or set them\n"
+	  "  la capture <seconds> <file.vcd|-> [<ch> rise|fall|any | <ch>=0|1 ...] [pre <s>] [wait <s>]\n"
+	  "                            record to a VCD file, around a trigger if given\n"
+	  "  la measure [seconds] [a:b ...]  each channel's periods and high times, and a to b timing\n"
+	  "  la rate [seconds]         how fast the reader keeps up, and the blocks lost" },
+	{ "mcp", mcp_main, "mcp [port]                the logic analyzer's MCP server, on port 8065 (the mcp window)" },
+	{ "sched", sched_main, "sched [seconds|once]      ICSSG1's multicore scheduler, with --icssg1 scheduler" },
 	{ "pads", pads_main, "pads                      check the pin mux of every demo pin" },
 	{ "cores", cores_main, "cores                     every demo core: its remoteproc, firmware, node" },
 	{ "trace", trace_main, "trace <core>              follow a core's trace log (the c66x and c7x windows)" },

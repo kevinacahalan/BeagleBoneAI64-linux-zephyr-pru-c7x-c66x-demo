@@ -6,13 +6,16 @@ Every piece of memory more than one core touches, with who writes it and how eac
 - [`zephyr/include/ai64_fabric.h`](zephyr/include/ai64_fabric.h): the fabric;
 - [`zephyr/include/ai64_pipe.h`](zephyr/include/ai64_pipe.h): the pipeline;
 - [`dsp/include/ai64_dsp_job.h`](dsp/include/ai64_dsp_job.h): the DSP job blocks;
-- [`pru/pwm/firmware/pwm_map.h`](pru/pwm/firmware/pwm_map.h): ICSSG0's data RAM.
+- [`pru/pwm/firmware/pwm_map.h`](pru/pwm/firmware/pwm_map.h): ICSSG0's data RAM;
+- [`zephyr/include/ai64_la.h`](zephyr/include/ai64_la.h) and [`pru/logic_analyzer/firmware/la_map.h`](pru/logic_analyzer/firmware/la_map.h): the logic analyzer, and ICSSG1's RAM.
 
 Most of it has build-time checks: the R5F's `mpu.c` checks the regions it maps against these headers, and the structures check their own sizes.
 
 ## DDR
 
-The board's device tree reserves each core's carveout, and the demo's overlay reserves 1 MiB at `0xa9000000` for what the cores share, so Linux keeps out of both.
+The board's device tree reserves each core's carveout, and the demo's overlay reserves 1 MiB at `0xa9000000` for what the cores share, and 64 MiB at `0xac000000` for the logic analyzer, so Linux keeps out of all of them.
+
+The fabric has three sizes, which nest: its twelve pages are 96 KiB; every core maps 128 KiB from `0xa9000000` (`AI64_FAB_SIZE`), which takes in the tally after the pages and leaves room; and the overlay's reservation is 1 MiB, which also holds the R5F cores' `ipc_service` buffers and the pipeline's block.
 
 | Address | Size | What | Written by | Read by |
 | --- | --- | --- | --- | --- |
@@ -25,13 +28,15 @@ The board's device tree reserves each core's carveout, and the demo's overlay re
 | `0xa8000000` | 1 MiB | the C7x's DMA pool | | |
 | `0xa8100000` | 1 MiB | the C7x's trace buffer and resource table | the C7x | Linux |
 | `0xa8200000` | 14 MiB | the C7x's image: code, data, stack, page tables | Linux (load), the C7x | the C7x |
-| `0xa9000000` | 96 KiB | the fabric: one 8 KiB page per node, twelve slots, ten used | each node's own page, its inbox by every sender | every node |
+| `0xa9000000` | 96 KiB | the fabric: one 8 KiB page per node, twelve, all used; the first 96 KiB of the 128 KiB each core maps | each node's own page, its inbox by every sender | every node |
 | `0xa9018000` | | the fabric's spinlock tally | every node, under hardware spinlock 255 | Linux |
 | `0xa9020000` | 384 KiB | free, inside the reservation | | |
 | `0xa9080000` | 4 KiB | R5F0_0's UDMA rings and descriptor (the `ipc_service` slot for core 0 to itself) | R5F0_0, the UDMA | R5F0_0, the UDMA |
 | `0xa9081000` | 60 KiB | the R5F cores' `ipc_service` buffers: 4 KiB each way per pair (`common/ai64_ipc.dtsi`) | the sending core | the receiving core |
 | `0xa9090000` | 64 KiB | the pipeline's block (`struct ai64_pipe`): Linux's control record, each stage's numbers, the score, the result ring, the weights, the feature log | Linux (control, weights), each stage (its own numbers), R5F0_1 (score), the C7x (results, log) | everyone; Linux shows it |
-| `0xa90a0000` | 384 KiB | free, inside the reservation | | |
+| `0xa90a0000` | | free, inside the reservation, to `0xa9100000` | | |
+| `0xac000000` | 32 MiB | the logic analyzer's ring: a 64-byte slot a block of samples, 15 words and a tag (`ai64_la.h`) | ICSSG1 PRU0, through XFR2VBUS | Linux (`ai64 la`, the viewer, the MCP server) |
+| `0xae000000` | 32 MiB | free, inside the logic analyzer's reservation | | |
 
 ## On-chip RAM
 
@@ -47,7 +52,9 @@ The board's device tree reserves each core's carveout, and the demo's overlay re
 | `0x0b000000` | `0x0000` on slice 0's cores | 8 KiB | ICSSG0 slice 0's data RAM: PRU0, Tx_PRU0, RTU0, and their four IPC records (`pwm_map.h`) | each core its own part and records | the slice's three cores; Linux (trace) |
 | `0x0b002000` | `0x0000` on slice 1's cores | 8 KiB | ICSSG0 slice 1's data RAM, the same way | | |
 | `0x0b010000` | `0x10000` on ICSSG0's cores | 8 KiB used | the pipeline's window ring: 16 slots of 512 bytes, then PRU1's counts | PRU1 (samples), RTU1 (stamps) | R5F0_0's UDMA |
-| `0x0b100000` | | | ICSSG1's RAMs: only the six scheduler cores use them | | |
+| `0x0b100000` | `0x0000` on slice 0's cores | 8 KiB | ICSSG1 slice 0's data RAM: PRU0 and RTU0 (`la_map.h`) | each core its own part | Linux (trace) |
+| `0x0b101f00` | `0x1f00` on slice 0's cores | 32 B | the logic analyzer's setup (`struct ai64_la_cfg`): the channels, lane, period, and key; then t0 and the run word | Linux; then PRU0 | PRU0; Linux |
+| `0x0b102000` | `0x0000` on slice 1's cores | 8 KiB | ICSSG1 slice 1's data RAM: RTU1 | RTU1 | Linux (trace) |
 
 ## Registers every core shares
 
@@ -71,5 +78,5 @@ Clusters 5 to 9 are not the demo's: the device manager's firmware listens on clu
 | R5F | its carveout, write-through cached, the vrings and resource table not (`common/src/mpu.c`) | MPU regions, normal non-cacheable | the low 2 GiB, device memory |
 | C66x | its L2 SRAM; L1D snoops writes from outside | the MAR registers of the fabric's and the C7x's pages cleared, so nothing is cached or prefetched | directly, but the GTC through MPAX |
 | C7x | its DDR image write-back; the job block past its header write-back (`dsp/c7x/mmu.c`) | MMU pages, normal non-cacheable | the low 1 GiB, device memory |
-| ICSSG | its data RAM and its ICSSG's shared RAM: no cache | the RTUs only, with `LBBO`/`SBBO` bursts; a PRU or Tx_PRU stays inside its ICSSG | the RTUs, and each Tx_PRU's one GTC read a period |
-| Linux | | `/dev/mem`, mapped uncached (`O_SYNC`) | the same |
+| ICSSG | its data RAM and its ICSSG's shared RAM: no cache | ICSSG0's and ICSSG1's RTUs, with `LBBO`/`SBBO` bursts; ICSSG1 PRU0, which writes the logic analyzer's ring through XFR2VBUS; no other PRU or Tx_PRU reaches DDR | the RTUs, and each Tx_PRU's one GTC read a period |
+| Linux | | `/dev/mem`, mapped uncached (`O_SYNC`); the logic analyzer's ring through `/dev/ai64-la` instead when its module is loaded: offset 0 maps it normal, cached, and the reader cleans and invalidates each line before reading it (`DC CIVAC`); offset 32 MiB maps it non-cacheable (`beagle-linux/kernel/ai64_la/`) | `/dev/mem` |

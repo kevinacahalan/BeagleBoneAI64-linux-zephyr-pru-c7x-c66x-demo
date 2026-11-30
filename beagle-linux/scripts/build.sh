@@ -1,8 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
 # Build the demo in the container images under containers/.
-#   containers/linux/Containerfile    Linux userspace and the two kernel modules
-#   containers/pru-cgt/Containerfile  TI CGT 2.3.3, then the ICSSG0 firmware
+#   containers/linux/Containerfile    Linux userspace and the three kernel modules
+#   containers/pru-cgt/Containerfile  TI CGT 2.3.3, then the ICSSG0 and ICSSG1 firmware
 #   containers/zephyr/Containerfile   Zephyr SDK for the main-domain R5Fs
 #   containers/dsp-cgt/Containerfile  TI C6000 and C7000 CGT for the DSP images
 # The Poky image stays at yocto/kas/ai64-poky.yml. This script does not flash.
@@ -165,10 +165,11 @@ build_pru() {
 		TRACE="${TRACE:-1}"
 }
 
-# Both modules have to match the board kernel. Headers are copied from the
+# The modules have to match the board kernel. Headers are copied from the
 # board once; the modules themselves are cross-compiled in the Linux image.
 #   pru_rproc            adds the virtio kick RTU0's RPMsg needs
 #   ti_k3_r5_remoteproc  lets a stopped R5F core start again
+#   ai64_la              maps the logic analyzer's ring cached (/dev/ai64-la)
 build_kmod() {
 	local host=${AI64_SSH:-}
 	local krel headers
@@ -179,7 +180,7 @@ build_kmod() {
 	fi
 	krel=${AI64_KREL:-$(ssh "$host" uname -r)}
 	headers=$CACHE/linux-headers-$krel
-	echo "building pru_rproc and ti_k3_r5_remoteproc for $krel"
+	echo "building pru_rproc, ti_k3_r5_remoteproc, and ai64_la for $krel"
 	build_image "$IMAGE_LINUX" "$ROOT/containers/linux/Containerfile"
 	if [[ ! -f $headers/Makefile ]]; then
 		echo "fetching kernel headers from $host"
@@ -206,7 +207,7 @@ build_kmod() {
 			# Clean first. The headers sit at /tmp/kheaders for every kernel
 			# version, so kbuild would otherwise keep a module built for the
 			# previous kernel.
-			for m in pru_rproc k3_r5_rproc; do
+			for m in pru_rproc k3_r5_rproc ai64_la; do
 				make -C /tmp/kheaders M=/work/beagle-linux/kernel/$m ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- clean
 				make -C /tmp/kheaders M=/work/beagle-linux/kernel/$m ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- modules
 			done
@@ -272,14 +273,18 @@ bundle() {
 		pru/build/ai64-icssg0-pru1.elf
 		pru/build/ai64-icssg0-rtu1.elf
 		pru/build/ai64-icssg0-txpru1.elf
-		pru/build/ai64-icssg1-pru0.elf
-		pru/build/ai64-icssg1-rtu0.elf
-		pru/build/ai64-icssg1-txpru0.elf
-		pru/build/ai64-icssg1-pru1.elf
-		pru/build/ai64-icssg1-rtu1.elf
-		pru/build/ai64-icssg1-txpru1.elf
+		pru/build/ai64-la-pru0.elf
+		pru/build/ai64-la-rtu0.elf
+		pru/build/ai64-la-rtu1.elf
+		pru/build/ai64-mcs-pru0.elf
+		pru/build/ai64-mcs-rtu0.elf
+		pru/build/ai64-mcs-txpru0.elf
+		pru/build/ai64-mcs-pru1.elf
+		pru/build/ai64-mcs-rtu1.elf
+		pru/build/ai64-mcs-txpru1.elf
 		beagle-linux/kernel/pru_rproc/pru_rproc.ko
 		beagle-linux/kernel/k3_r5_rproc/ti_k3_r5_remoteproc.ko
+		beagle-linux/kernel/ai64_la/ai64_la.ko
 		beagle-linux/overlays/k3-j721e-beagleboneai64-ai64-demo.dtbo
 		dsp/build/ai64-c66x.elf
 		dsp/build/ai64-c7x.elf

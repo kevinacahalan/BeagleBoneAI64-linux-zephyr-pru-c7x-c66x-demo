@@ -1,0 +1,2091 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<!--
+  The logic analyzer's viewer, which ai64 web serves at /la (linux-app/web.c).
+  It opens the WebSocket /la/stream (linux-app/la_ws.c), which sends the
+  edges of ICSSG1's 10 channels as they come, and keeps them all here, in
+  the browser: a capture runs until it is stopped, or until it reaches the
+  memory limit, or, with Spill to disk, until the disk space the browser
+  allows. Each channel's changes are kept as their times, in ns, in blocks
+  of growing arrays; drawing does one binary search per pixel column, so
+  millions of edges draw as fast as a few. The waveforms draw on one
+  canvas, only when the data or the view changes, and the pointer's
+  measurements, the markers, and the selection on a second one over it.
+  No external files: the board may have no internet.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI-64 Logic Analyzer</title>
+<style>
+:root {
+  color-scheme: light;
+  --bg: #eceae6;
+  --panel: #fbfbfa;
+  --panel-2: #f2f1ee;
+  --plot: #ffffff;
+  --row-alt: #f6f5f2;
+  --grid: #e6e4df;
+  --border: #d8d6d0;
+  --ink: #141413;
+  --ink-2: #4f4e4a;
+  --ink-3: #7c7b75;
+  --accent: #2563eb;
+  --accent-ink: #ffffff;
+  --sel: rgba(37, 99, 235, 0.10);
+  --mark: #7c3aed;
+  --trig: #c47f00;
+  --good: #16a34a;
+  --critical: #dc2626;
+  --marker-a: #0891b2;
+  --marker-b: #db2777;
+  --tip: #1d1d1b;
+  --tip-ink: #f4f3ef;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1012;
+    --panel: #17181b;
+    --panel-2: #1e2024;
+    --plot: #121316;
+    --row-alt: #16181b;
+    --grid: #23262b;
+    --border: #2c2f35;
+    --ink: #ecedef;
+    --ink-2: #b4b7be;
+    --ink-3: #7d818a;
+    --accent: #3b82f6;
+    --sel: rgba(59, 130, 246, 0.16);
+    --mark: #a78bfa;
+    --trig: #fbbf24;
+    --marker-a: #22d3ee;
+    --marker-b: #f472b6;
+    --tip: #f4f3ef;
+    --tip-ink: #141413;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1012;
+  --panel: #17181b;
+  --panel-2: #1e2024;
+  --plot: #121316;
+  --row-alt: #16181b;
+  --grid: #23262b;
+  --border: #2c2f35;
+  --ink: #ecedef;
+  --ink-2: #b4b7be;
+  --ink-3: #7d818a;
+  --accent: #3b82f6;
+  --sel: rgba(59, 130, 246, 0.16);
+  --mark: #a78bfa;
+  --trig: #fbbf24;
+  --marker-a: #22d3ee;
+  --marker-b: #f472b6;
+  --tip: #f4f3ef;
+  --tip-ink: #141413;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink); overflow: hidden;
+  font: 13px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  display: grid; grid-template-rows: auto 1fr auto;
+}
+button, select, input { font: inherit; color: var(--ink); }
+button, select {
+  background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px;
+  padding: 4px 10px; cursor: pointer; white-space: nowrap;
+}
+button:hover, select:hover { border-color: var(--ink-3); }
+button:disabled { opacity: 0.45; cursor: default; }
+button:disabled:hover { border-color: var(--border); }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; min-width: 84px; }
+button.primary.stopped { background: var(--good); border-color: var(--good); }
+button.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+button.icon { padding: 4px 8px; min-width: 30px; }
+input[type=text], input[type=number], input[type=search] {
+  background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px;
+}
+.num { font-variant-numeric: tabular-nums; }
+
+/* The toolbar */
+.toolbar {
+  display: flex; align-items: center; gap: 8px; padding: 8px 12px;
+  background: var(--panel); border-bottom: 1px solid var(--border); flex-wrap: wrap;
+}
+.toolbar .title { font-weight: 650; font-size: 14px; margin-right: 6px; white-space: nowrap; }
+.toolbar .grp { display: inline-flex; gap: 4px; align-items: center; }
+.toolbar .sep { width: 1px; height: 22px; background: var(--border); margin: 0 4px; }
+.toolbar .grow { flex: 1; }
+.toolbar label { display: inline-flex; gap: 6px; align-items: center; color: var(--ink-2); white-space: nowrap; }
+.live { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-2); white-space: nowrap; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ink-3); display: inline-block; }
+.dot.good { background: var(--good); box-shadow: 0 0 0 3px color-mix(in srgb, var(--good) 25%, transparent); }
+.dot.critical { background: var(--critical); }
+a { color: var(--accent); }
+
+/* The middle: waveforms, and the side panel */
+.main { display: grid; grid-template-columns: 1fr 372px; min-height: 0; }
+.main.noside { grid-template-columns: 1fr 0; }
+.wave { display: grid; grid-template-rows: 1fr auto; min-width: 0; min-height: 0; background: var(--plot); position: relative; }
+#plot { position: relative; overflow-y: auto; overflow-x: hidden; min-height: 0; }
+#plot canvas { position: absolute; left: 0; top: 0; display: block; }
+#ov { cursor: crosshair; touch-action: none; }
+#ov.grab { cursor: grabbing; }
+#ov.ew { cursor: ew-resize; }
+.overview { border-top: 1px solid var(--border); background: var(--panel); height: 38px; position: relative; }
+.overview canvas { display: block; width: 100%; height: 38px; cursor: pointer; }
+
+.side { background: var(--panel); border-left: 1px solid var(--border); display: grid; grid-template-rows: auto 1fr; min-height: 0; overflow: hidden; }
+.tabs { display: flex; border-bottom: 1px solid var(--border); }
+.tabs button { flex: 1; border: 0; border-radius: 0; background: transparent; padding: 9px 4px; color: var(--ink-2); border-bottom: 2px solid transparent; }
+.tabs button.sel { color: var(--ink); border-bottom-color: var(--accent); font-weight: 600; }
+.pane { display: none; overflow: auto; padding: 10px 12px; min-height: 0; }
+.pane.sel { display: block; }
+.pane h3 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--ink-3); margin: 12px 0 6px; font-weight: 600; }
+.pane h3:first-child { margin-top: 2px; }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; }
+.kv span:nth-child(odd) { color: var(--ink-3); }
+table { border-collapse: collapse; width: 100%; font-size: 12px; }
+#meas td, #meas th { padding: 4px 4px; font-size: 11.5px; }
+th, td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+th { color: var(--ink-3); font-weight: 600; font-size: 11.5px; }
+td.r, th.r { text-align: right; }
+tr.go { cursor: pointer; }
+tr.go:hover td { background: var(--panel-2); }
+.sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; vertical-align: -1px; margin-right: 6px; }
+.chrow { display: grid; grid-template-columns: 20px 54px 1fr 26px; align-items: center; gap: 6px; padding: 3px 0; border-bottom: 1px solid var(--border); }
+.chrow input[type=text] { width: 100%; padding: 2px 6px; }
+.chrow .pin { color: var(--ink-3); font-size: 11.5px; }
+.chrow .color { width: 18px; height: 18px; border-radius: 4px; border: 1px solid var(--border); cursor: pointer; padding: 0; }
+.card { border: 1px solid var(--border); border-radius: 8px; padding: 8px; margin-bottom: 8px; background: var(--panel-2); }
+.card .head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-weight: 600; }
+.card .head button { margin-left: auto; padding: 1px 8px; }
+.card .fields { display: grid; grid-template-columns: auto 1fr auto 1fr; gap: 4px 6px; align-items: center; font-size: 12px; }
+.card .fields label { color: var(--ink-3); }
+.card select, .card input { padding: 2px 4px; font-size: 12px; width: 100%; }
+.hint { color: var(--ink-3); font-size: 12px; margin: 6px 0; }
+.seg { display: flex; gap: 0; margin: 4px 0 6px; }
+.seg button { flex: 1; border-radius: 0; padding: 6px 4px; }
+.seg button:first-child { border-radius: 6px 0 0 6px; }
+.seg button:last-child { border-radius: 0 6px 6px 0; margin-left: -1px; }
+.seg button.on { position: relative; }
+.capgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 2px 8px; margin: 4px 0 8px; }
+.capgrid label { display: flex; align-items: center; gap: 6px; font-size: 12.5px; padding: 2px 0; }
+.capgrid label.dim { color: var(--ink-3); }
+.capgrid .sw { flex: none; }
+.caphead { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--ink-2); margin-top: 6px; }
+.caphead input { margin: 0; }
+.capfoot { display: flex; align-items: center; gap: 8px; margin: 6px 0 4px; }
+.capfoot .hint { margin: 0; }
+.capwarn { color: var(--critical); }
+
+/* The status bar */
+.status {
+  display: flex; gap: 18px; align-items: center; padding: 5px 12px; background: var(--panel);
+  border-top: 1px solid var(--border); color: var(--ink-2); font-size: 12px; white-space: nowrap; overflow: hidden;
+}
+.status b { color: var(--ink); font-weight: 600; }
+.status .grow { flex: 1; }
+
+/* The pointer's tooltip */
+#tip {
+  position: absolute; right: 14px; top: 0; pointer-events: none; z-index: 20; display: none;
+  background: var(--tip); color: var(--tip-ink); border-radius: 8px; padding: 7px 10px;
+  font-size: 12px; box-shadow: 0 6px 24px rgba(0,0,0,0.25); min-width: 150px;
+}
+#tip .t { font-weight: 650; margin-bottom: 3px; }
+#tip .g { display: grid; grid-template-columns: auto auto; gap: 1px 12px; }
+#tip .g span:nth-child(odd) { opacity: 0.7; }
+
+.banner { display: none; position: fixed; left: 50%; top: 56px; transform: translateX(-50%); z-index: 30;
+  background: var(--panel); border: 1px solid var(--border); border-left: 3px solid var(--critical);
+  padding: 8px 12px; border-radius: 8px; box-shadow: 0 6px 24px rgba(0,0,0,0.2); max-width: 680px; }
+#help { display: none; position: fixed; right: 16px; top: 56px; z-index: 30; width: 360px;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px;
+  box-shadow: 0 10px 32px rgba(0,0,0,0.25); font-size: 12.5px; }
+#help .kv { grid-template-columns: 120px 1fr; }
+kbd { font: 11.5px ui-monospace, monospace; background: var(--panel-2); border: 1px solid var(--border); border-radius: 4px; padding: 0 5px; }
+@media (max-width: 900px) {
+  .main { grid-template-columns: 1fr; }
+  .side { display: none; }
+}
+</style>
+</head>
+<body>
+<header class="toolbar">
+  <span class="title">Logic analyzer</span>
+  <button id="run" class="primary" title="Start or stop the capture (Space)">Stop</button>
+  <button id="follow" class="on" title="Keep the newest data at the right (F)">Live</button>
+  <span class="sep"></span>
+  <span class="grp">
+    <button id="zout" class="icon" title="Zoom out (−)">−</button>
+    <button id="zin" class="icon" title="Zoom in (+)">+</button>
+    <button id="fit" title="The whole capture (double-click)">Fit</button>
+    <button id="zsel" title="Zoom to the selection (Z)" disabled>Zoom to selection</button>
+  </span>
+  <span class="sep"></span>
+  <span class="grp">
+    <button id="save" title="Save the capture to a file">Save</button>
+    <button id="open" title="Open a saved capture">Open</button>
+    <button id="vcd" title="The time in view, as a VCD file for PulseView or GTKWave">Export VCD</button>
+    <input type="file" id="file" accept=".lacap" hidden>
+  </span>
+  <span class="sep"></span>
+  <label>Memory <select id="limit">
+    <option value="268435456">256 MB</option>
+    <option value="1073741824" selected>1 GB</option>
+    <option value="2147483648">2 GB</option>
+    <option value="4294967296">4 GB</option>
+  </select></label>
+  <label title="When the capture fills the memory limit, move its oldest blocks to the browser's disk storage (IndexedDB) and read them back when they come into view"><input type="checkbox" id="spill"> Spill to disk</label>
+  <span class="grow"></span>
+  <span class="live"><span class="dot" id="dot"></span><span id="state">connecting</span></span>
+  <button id="theme" class="icon" title="Light or dark">◐</button>
+  <button id="sidebtn" class="icon on" title="The side panel">▤</button>
+  <button id="helpbtn" class="icon" title="Mouse and keys">?</button>
+  <a href="/" title="The demo's page">demo</a>
+</header>
+
+<div class="main" id="main">
+  <div class="wave">
+    <div id="plot"><canvas id="cv"></canvas><canvas id="ov"></canvas></div>
+    <div class="overview"><canvas id="mini"></canvas></div>
+    <div id="tip"></div>
+  </div>
+  <aside class="side">
+    <div class="tabs">
+      <button data-tab="measure" class="sel">Measure</button>
+      <button data-tab="decode">Analyzers</button>
+      <button data-tab="events">Events</button>
+      <button data-tab="chans">Channels</button>
+    </div>
+    <div class="pane sel" id="p-measure">
+      <h3>Markers</h3>
+      <div class="kv num" id="markers"></div>
+      <h3>Time zero</h3>
+      <select id="tzero">
+        <option value="start">the capture's start</option>
+        <option value="a">marker A</option>
+      </select>
+      <h3 id="mtitle">The time in view</h3>
+      <div class="hint" id="mhint"></div>
+      <table id="meas"></table>
+    </div>
+    <div class="pane" id="p-decode">
+      <h3>Analyzers</h3>
+      <select id="adddec">
+        <option value="">add an analyzer…</option>
+        <option value="spi">SPI</option>
+        <option value="uart">UART (async serial)</option>
+        <option value="i2c">I²C</option>
+      </select>
+      <div id="decs" style="margin-top:8px"></div>
+      <h3>Decoded, in view</h3>
+      <input type="search" id="dsearch" placeholder="search: hex or text" style="width:100%">
+      <div id="dsum" class="hint"></div>
+      <table id="dectab"></table>
+    </div>
+    <div class="pane" id="p-events">
+      <h3>Samples lost</h3>
+      <div class="hint">Newest first. Click one to center it. Each is where blocks of samples were lost: the board's reader fell behind, or PRU0 dropped a block while the SoC held DDR.</div>
+      <table id="evtab"></table>
+    </div>
+    <div class="pane" id="p-chans">
+      <h3>Capture</h3>
+      <div class="capfoot" style="margin:2px 0 6px">
+        <label for="caprate">Sample rate</label>
+        <select id="caprate" title="How often PRU0 samples every channel"></select>
+      </div>
+      <div class="hint" id="modehint"></div>
+      <div id="caplist"></div>
+      <div class="capfoot">
+        <button id="modeapply" class="primary">Apply</button>
+        <span class="hint" id="modestate"></span>
+      </div>
+      <h3>Channels</h3>
+      <div class="hint">Show, name, and color each channel. This browser remembers them.</div>
+      <div id="chlist"></div>
+      <div style="margin-top:8px; display:flex; gap:6px">
+        <button id="showall">Show all</button>
+        <button id="showact">Only active</button>
+        <button id="resetch">Reset</button>
+      </div>
+    </div>
+  </aside>
+</div>
+
+<footer class="status">
+  <span id="s-hover">point at a waveform to measure it</span>
+  <span class="grow"></span>
+  <span id="s-markers"></span>
+  <span id="s-mode"></span>
+  <span id="s-stream"></span>
+  <span id="s-mem"></span>
+</footer>
+
+<div class="banner" id="banner"></div>
+<div id="help">
+  <b>Mouse and keys</b>
+  <div class="kv" style="margin-top:8px">
+    <span>point</span><span>a pulse's width, period, frequency, and duty</span>
+    <span>wheel</span><span>zoom at the pointer</span>
+    <span><kbd>Shift</kbd> wheel, trackpad</span><span>pan</span>
+    <span>drag</span><span>pan</span>
+    <span><kbd>Shift</kbd> drag</span><span>select a range to measure</span>
+    <span>click, right-click</span><span>marker A, marker B; they snap to edges, and drag</span>
+    <span>double-click</span><span>the whole capture</span>
+    <span><kbd>[</kbd> <kbd>]</kbd></span><span>the previous or next edge on the channel pointed at</span>
+    <span><kbd>A</kbd> <kbd>B</kbd></span><span>a marker at the pointer</span>
+    <span><kbd>←</kbd> <kbd>→</kbd></span><span>pan</span>
+    <span><kbd>+</kbd> <kbd>−</kbd> or <kbd>↑</kbd> <kbd>↓</kbd></span><span>zoom</span>
+    <span><kbd>Z</kbd></span><span>zoom to the selection</span>
+    <span><kbd>F</kbd> <kbd>End</kbd></span><span>live: follow the newest data</span>
+    <span><kbd>Home</kbd></span><span>the capture's start</span>
+    <span><kbd>Space</kbd></span><span>start or stop</span>
+    <span><kbd>Esc</kbd></span><span>clear the selection, then the markers</span>
+  </div>
+</div>
+<script>
+"use strict";
+// ---- the data: per channel, the times of its changes, ns from the first tick ----
+
+const CHUNK = 65536;
+
+// A channel's changes, in blocks of CHUNK times. A block holds each time as
+// a 32-bit offset in ns from its first (firsts), half the memory of a
+// float64; one whose offsets outgrow 32 bits, which only a slow channel's
+// can (over 4.29 s a block), turns into float64 times. time(a, c, k) reads
+// either. A full block can move to disk (Spill below): its slot in chunks
+// goes null, and chunk() reads it back, so drawing and measuring go on
+// while it loads.
+class Track {
+  constructor(ch) {
+    this.ch = ch; this.init = null; this.chunks = []; this.firsts = []; this.onDisk = []; this.n = 0;
+    // The block being filled: its offsets (null once float64), first time, and next index.
+    this.cur = null; this.base = 0; this.k = CHUNK;
+  }
+  push(t) {
+    if (this.k === CHUNK) {
+      this.cur = new Uint32Array(CHUNK); this.base = t; this.k = 0;
+      this.chunks.push(this.cur); this.firsts.push(t); this.onDisk.push(false); Spill.ram += CHUNK * 4;
+    }
+    const off = t - this.base;
+    if (this.cur !== null && off <= 0xffffffff) { this.cur[this.k++] = off; this.n++; return; }
+    const c = this.chunks.length - 1;
+    if (this.cur !== null) {
+      this.chunks[c] = Float64Array.from(this.cur, v => v + this.base);
+      this.cur = null; Spill.ram += CHUNK * 4;
+    }
+    this.chunks[c][this.k++] = t;
+    this.n++;
+  }
+  time(a, c, k) { return a instanceof Uint32Array ? this.firsts[c] + a[k] : a[k]; }
+  chunk(c) { return this.chunks[c] || Spill.get(this, c); }
+  at(i) { const c = (i / CHUNK) | 0, a = this.chunk(c); return a ? this.time(a, c, i % CHUNK) : NaN; }
+  // In block c (array a, len times), the first time later than t: its index in the block.
+  search(a, c, len, t) {
+    let l = 0, h = len;
+    if (a instanceof Uint32Array) {
+      const off = t - this.firsts[c];
+      while (l < h) { const m = (l + h) >> 1; if (a[m] <= off) l = m + 1; else h = m; }
+    } else {
+      while (l < h) { const m = (l + h) >> 1; if (a[m] <= t) l = m + 1; else h = m; }
+    }
+    return l;
+  }
+  // The first change later than t: its index, or n. A block still loading
+  // from disk answers its start, and sets Spill.missing.
+  upper(t) {
+    const f = this.firsts;
+    let lo = 0, hi = f.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (f[m] <= t) lo = m + 1; else hi = m; }
+    if (lo === 0) return 0;
+    const c = lo - 1, a = this.chunk(c), len = c === f.length - 1 ? this.n - c * CHUNK : CHUNK;
+    if (!a) return c * CHUNK;
+    return c * CHUNK + this.search(a, c, len, t);
+  }
+  // The level before change i.
+  levelAt(i) { return this.init ^ (i & 1); }
+  // The level at time t.
+  levelAtTime(t) { return this.levelAt(this.upper(t)); }
+}
+
+// Blocks on disk: the browser's IndexedDB, a record a block. (The origin
+// private file system would do too, but a browser offers it only to a
+// secure context, and this page comes over plain HTTP from the board.)
+const Spill = {
+  on: false, db: null, cache: new Map(), loading: new Set(),
+  ram: 0, disk: 0, busy: false, missing: false, CACHE: 256, DB: "ai64-la", STORE: "blocks",
+  supported() { return typeof indexedDB !== "undefined"; },
+  req(r) { return new Promise((ok, fail) => { r.onsuccess = () => ok(r.result); r.onerror = () => fail(r.error); }); },
+  async enable() {
+    if (!this.db) {
+      const r = indexedDB.open(this.DB, 1);
+      r.onupgradeneeded = () => r.result.createObjectStore(this.STORE);
+      this.db = await this.req(r);
+      await this.req(this.db.transaction(this.STORE, "readwrite").objectStore(this.STORE).clear());
+    }
+    this.on = true;
+  },
+  store(mode) { return this.db.transaction(this.STORE, mode).objectStore(this.STORE); },
+  // The oldest full block still in RAM, over every channel.
+  oldest() {
+    let best = null;
+    for (const tr of S.tracks) {
+      for (let c = 0; c < tr.chunks.length - 1; c++) {
+        if (!tr.chunks[c]) continue;
+        if (!best || tr.firsts[c] < best.tr.firsts[best.c]) best = { tr, c };
+        break;
+      }
+    }
+    return best;
+  },
+  // Down to three quarters of the memory limit, oldest blocks first.
+  async spill() {
+    if (this.busy || !this.on) return;
+    this.busy = true;
+    try {
+      while (this.ram > S.limit * 0.75) {
+        const o = this.oldest();
+        if (!o) break;
+        const a = o.tr.chunks[o.c];
+        await this.req(this.store("readwrite").put(a, o.tr.ch + ":" + o.c));
+        o.tr.chunks[o.c] = null; o.tr.onDisk[o.c] = true;
+        this.ram -= a.byteLength; this.disk += a.byteLength;
+      }
+    } catch (e) {
+      stop("the disk space the browser allows (" + e.name + ")");
+    }
+    this.busy = false; S.dirty = true;
+  },
+  get(tr, c) {
+    if (!tr.onDisk[c]) return null;
+    const key = tr.ch + ":" + c, a = this.cache.get(key);
+    if (a) { this.cache.delete(key); this.cache.set(key, a); return a; }
+    this.missing = true;
+    if (!this.loading.has(key)) { this.loading.add(key); this.load(tr, c, key); }
+    return null;
+  },
+  async load(tr, c, key) {
+    try {
+      this.cache.set(key, await this.read(tr, c));
+      while (this.cache.size > this.CACHE) this.cache.delete(this.cache.keys().next().value);
+    } finally {
+      this.loading.delete(key); S.dirty = true;
+    }
+  },
+  // A block's times, wherever they are: for reading straight through.
+  async read(tr, c) {
+    if (tr.chunks[c]) return tr.chunks[c];
+    const key = tr.ch + ":" + c, k = this.cache.get(key);
+    return k || await this.req(this.store("readonly").get(key));
+  },
+  async clear() {
+    this.cache.clear(); this.loading.clear(); this.ram = 0; this.disk = 0;
+    if (this.db) await this.req(this.store("readwrite").clear());
+  },
+};
+
+
+// ---- the state ----
+
+const PALETTE = ["#3b82f6", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6", "#06b6d4", "#ec4899", "#84cc16"];
+const DEC_COLORS = ["#8b5cf6", "#0ea5e9", "#f97316", "#14b8a6"];
+
+const S = {
+  meta: null, tracks: [], bitCh: [[], []], prev: [null, null],
+  t0: null, now: [0, 0], events: [], held: 0,
+  view: { a: 0, b: 1e6 }, follow: true,
+  markers: [null, null], sel: null, hover: null, tzero: "start",
+  ws: null, running: true, limit: 1073741824,
+  stats: null, statsAt: 0, lastStats: null, rate: 0, rx: 0, rxRate: 0, rxAt: performance.now(),
+  decoders: [], decoded: [],
+  chan: { names: {}, colors: {}, hidden: [] }, rows: [],
+  // The analyzer's mode as the board has it, the channels it records, and
+  // the Capture section's choice, not yet applied.
+  modeInfo: null, recorded: null, cap: null, applying: null,
+  dirty: true, overlayDirty: true,
+};
+
+const $ = id => document.getElementById(id);
+
+function store(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* no storage */ } }
+function recall(key) { try { return JSON.parse(localStorage.getItem(key)); } catch (e) { return null; } }
+
+function chColor(c) { return S.chan.colors[c] || PALETTE[c % PALETTE.length]; }
+function chName(c) {
+  const m = S.meta && S.meta.channels[c];
+  return S.chan.names[c] || (m && m.name ? m.name : "");
+}
+function chHidden(c) { return S.chan.hidden.includes(c); }
+function saveChan() { store("ai64-la-channels", S.chan); }
+
+// A PRU's holes, where the stream lost records, in time order: from a[k]
+// to b[k] its pins are unknown, and a change at b[k] is no real edge.
+class Holes {
+  constructor() { this.a = new Float64Array(256); this.b = new Float64Array(256); this.n = 0; }
+  push(a, b) {
+    if (this.n === this.a.length) {
+      const na = new Float64Array(this.n * 2), nb = new Float64Array(this.n * 2);
+      na.set(this.a); nb.set(this.b); this.a = na; this.b = nb;
+    }
+    this.a[this.n] = a; this.b[this.n++] = b;
+  }
+  // The first hole ending at or after t.
+  find(t) {
+    let lo = 0, hi = this.n;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (this.b[m] < t) lo = m + 1; else hi = m; }
+    return lo;
+  }
+  // The hole t is in, or -1.
+  at(t) { const k = this.find(t); return k < this.n && this.a[k] <= t ? k : -1; }
+  // Whether one overlaps [a, b): one ending at a does, one starting at b does not.
+  crosses(a, b) { const k = this.find(a); return k < this.n && this.a[k] < b; }
+}
+
+// A channel's holes: the stream's, and its own, from a capture file that
+// left it out. at(t) gives the hole t is in, [a, b], or null.
+class ChanHoles {
+  constructor(pru, own) { this.lists = [pru, own]; }
+  at(t) { for (const h of this.lists) { const k = h.at(t); if (k >= 0) return [h.a[k], h.b[k]]; } return null; }
+  crosses(a, b) { return this.lists.some(h => h.crosses(a, b)); }
+}
+function holesOf(ch) { return new ChanHoles(S.holes[S.meta.channels[ch].pru], S.chHoles[ch]); }
+
+function reset() {
+  Spill.ram = 0;
+  S.tracks = S.meta ? S.meta.channels.map(c => new Track(c.ch)) : [];
+  S.holes = [new Holes(), new Holes()];
+  S.chHoles = S.meta ? S.meta.channels.map(() => new Holes()) : [];
+  S.prev = [null, null]; S.t0 = null; S.now = [0, 0]; S.events = []; S.held = 0;
+  S.markers = [null, null]; S.sel = null; S.view = { a: 0, b: 1e6 }; S.dirty = true;
+}
+
+async function clearAll() {
+  reset();
+  await Spill.clear();
+  reset();
+}
+
+function setMeta(m) {
+  S.meta = m;
+  S.bitCh = [new Array(32).fill(-1), new Array(32).fill(-1)];
+  m.channels.forEach(c => { S.bitCh[c.pru][c.bit] = c.ch; });
+  reset();
+  buildChanList();
+  drawDecoderForms();
+  layout();
+}
+
+function rel(abs) {
+  if (S.t0 === null) S.t0 = abs;
+  return abs - S.t0;
+}
+
+// A PRU's pins, first seen: each of its channels' starting level.
+function startState(s, state) {
+  S.prev[s] = state;
+  S.meta.channels.forEach(c => { if (c.pru === s) S.tracks[c.ch].init = (state >>> c.bit) & 1; });
+}
+
+function onBinary(buf) {
+  const dv = new DataView(buf);
+  const kind = dv.getUint8(0), s = dv.getUint8(1), count = dv.getUint32(4, true);
+  const base = dv.getFloat64(8, true);
+  if (!S.meta) return;
+  if (kind === 4) { const t = rel(base); startState(s, dv.getUint32(16, true)); S.now[s] = Math.max(S.now[s], t); return; }
+  if (kind === 5) { if (S.t0 !== null) S.now[s] = Math.max(S.now[s], base - S.t0); return; }
+  if (kind === 3) { S.events.push({ t: rel(base), kind: "gap", s, value: count }); S.dirty = true; return; }
+  if (kind !== 1) return;
+  // Packed edges (la_ws.c): the pins before, then a varint each of the
+  // time step in 4 ns << 5 | the pin that changed, or 31 and the pins, or
+  // 30, a hole: a varint of its length in 4 ns, and the pins at its end.
+  const map = S.bitCh[s], tracks = S.tracks, u8 = new Uint8Array(buf);
+  let prev = dv.getUint32(16, true), t = rel(base), o = 20;
+  if (S.prev[s] === null) startState(s, prev);
+  for (let i = 0; i < count; i++) {
+    // Up to three bytes in integers, which is nearly every edge; past that, in floats.
+    let byte = u8[o++], v = byte & 127;
+    if (byte & 128) {
+      byte = u8[o++]; v |= (byte & 127) << 7;
+      if (byte & 128) {
+        byte = u8[o++]; v |= (byte & 127) << 14;
+        if (byte & 128) {
+          let mul = 2097152;
+          do { byte = u8[o++]; v += (byte & 127) * mul; mul *= 128; } while (byte & 128);
+        }
+      }
+    }
+    const pin = v % 32;
+    t += (v - pin) / 8;
+    let x;
+    if (pin === 30) {
+      let len = 0, mul = 1;
+      do { byte = u8[o++]; len += (byte & 127) * mul; mul *= 128; } while (byte & 128);
+      S.holes[s].push(t, t + 4 * len);
+      t += 4 * len;
+    }
+    if (pin >= 30) {
+      const state = u8[o] | u8[o + 1] << 8 | u8[o + 2] << 16;
+      o += 3; x = (prev ^ state) >>> 0; prev = state;
+    } else {
+      x = 1 << pin; prev = (prev ^ x) >>> 0;
+    }
+    while (x) {
+      const b = 31 - Math.clz32(x);
+      x ^= 1 << b;
+      const c = map[b];
+      if (c >= 0) tracks[c].push(t);
+    }
+  }
+  S.prev[s] = prev;
+  S.held += buf.byteLength;
+  if (count) S.now[s] = Math.max(S.now[s], t);
+  S.dirty = true;
+  if (Spill.on) {
+    if (Spill.ram > S.limit) Spill.spill();
+  } else if (Spill.ram > S.limit) {
+    stop("the memory limit: " + fmtBytes(S.limit) + " held");
+  }
+}
+
+function onText(text) {
+  const m = JSON.parse(text);
+  if (m.type === "meta") setMeta(m);
+  else if (m.type === "mode") setModeInfo(m);
+  else if (m.type === "mode_error") { doneApplying(); banner("The mode: " + m.error); drawCapture(); }
+  else if (m.type === "stats") {
+    const now = performance.now();
+    if (S.lastStats) {
+      const dt = (now - S.statsAt) / 1000;
+      S.rate = (m.edges - S.lastStats.edges) / dt;
+    }
+    S.lastStats = m; S.statsAt = now; S.stats = m;
+  }
+}
+
+// ---- the connection ----
+
+function start() {
+  const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/la/stream");
+  ws.binaryType = "arraybuffer";
+  S.ws = ws; S.running = true; S.lastStats = null;
+  setState("connecting", "");
+  ws.onopen = () => {
+    setState("capturing", "good"); $("banner").style.display = "none";
+    if (S.applying && !S.applying.sent) sendMode();
+  };
+  ws.onmessage = e => {
+    S.rx += typeof e.data === "string" ? e.data.length : e.data.byteLength;
+    if (typeof e.data === "string") onText(e.data); else onBinary(e.data);
+  };
+  ws.onclose = () => {
+    if (S.ws === ws && S.running) {
+      S.running = false;
+      setState("not connected", "critical");
+      banner("The stream closed. Is the demo running with the logic analyzer on ICSSG1 (ai64-demo, ai64 la once)? Start again with the button at the top.");
+    }
+    updateRun();
+  };
+  updateRun();
+}
+
+function stop(why) {
+  S.running = false;
+  if (S.ws) { const ws = S.ws; S.ws = null; ws.close(); }
+  setState(why ? "stopped at " + why : "stopped", "");
+  updateRun();
+}
+
+function setState(text, cls) { $("state").textContent = text; $("dot").className = "dot " + cls; }
+function banner(text) {
+  const b = $("banner");
+  b.textContent = text; b.style.display = "block";
+  clearTimeout(banner.t); banner.t = setTimeout(() => { b.style.display = "none"; }, 12000);
+}
+function updateRun() {
+  const r = $("run");
+  r.textContent = S.running ? "Stop" : "Start";
+  r.classList.toggle("stopped", !S.running);
+  if (S.cap) drawCapture();
+}
+
+// ---- formats ----
+
+// A duration, to about five figures, in the unit that suits it.
+function fmtTime(ns) {
+  if (!isFinite(ns)) return "–";
+  const a = Math.abs(ns), sign = ns < 0 ? "−" : "";
+  const [u, n] = a >= 1e9 ? [1e9, "s"] : a >= 1e6 ? [1e6, "ms"] : a >= 1e3 ? [1e3, "µs"] : [1, "ns"];
+  const v = a / u, d = u === 1 ? 0 : v >= 100 ? 2 : v >= 10 ? 3 : 4;
+  return sign + v.toFixed(d) + " " + n;
+}
+// A time relative to time zero, signed, to as many digits as the view resolves.
+function fmtAt(t) {
+  const d = t - tzero(), a = Math.abs(d), res = Math.max(1, nsPerPx());
+  const [u, n] = a >= 1e9 ? [1e9, "s"] : a >= 1e6 ? [1e6, "ms"] : a >= 1e3 ? [1e3, "µs"] : [1, "ns"];
+  const digits = Math.max(0, Math.min(9, Math.ceil(Math.log10(u / res))));
+  return (d >= 0 ? "+" : "−") + group((a / u).toFixed(u === 1 ? 0 : digits)) + " " + n;
+}
+// Thin spaces between groups of three decimals, as on an instrument.
+function group(v) {
+  const [i, f] = v.split(".");
+  return f ? i + "." + f.replace(/(\d{3})(?=\d)/g, "$1\u2009") : i;
+}
+function fmtHz(hz) {
+  if (!isFinite(hz) || hz <= 0) return "–";
+  if (hz >= 1e6) return (hz / 1e6).toFixed(4) + " MHz";
+  if (hz >= 1e3) return (hz / 1e3).toFixed(4) + " kHz";
+  return hz.toFixed(hz >= 100 ? 2 : 3) + " Hz";
+}
+function fmtHzShort(hz) {
+  if (!isFinite(hz) || hz <= 0) return "–";
+  return hz >= 1e6 ? (hz / 1e6).toFixed(3) + " MHz" : hz >= 1e3 ? (hz / 1e3).toFixed(3) + " kHz" : hz.toFixed(1) + " Hz";
+}
+function fmtBytes(b) {
+  if (b >= 1 << 30) return (b / (1 << 30)).toFixed(2) + " GB";
+  if (b >= 1 << 20) return (b / (1 << 20)).toFixed(1) + " MB";
+  return (b / 1024).toFixed(0) + " KB";
+}
+function fmtCount(n) { return n >= 1e6 ? (n / 1e6).toFixed(2) + " M" : n >= 1e3 ? (n / 1e3).toFixed(1) + " k" : String(Math.round(n)); }
+function hex(v) { return "0x" + v.toString(16).padStart(2, "0"); }
+function charOf(v) { return v >= 0x20 && v < 0x7f ? String.fromCharCode(v) : "."; }
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]); }
+
+// ---- decoders: each reads the time in view, and gives boxes for its row ----
+
+const DEC = {
+  spi: { name: "SPI", fields: [["cs", "CS", "ch", 1], ["clk", "CLK", "ch", 2], ["mosi", "MOSI", "ch", 3], ["miso", "MISO", "ch", -1], ["mode", "mode", "num", 0]] },
+  uart: { name: "UART", fields: [["ch", "RX", "ch", 6], ["baud", "baud", "num", 115200], ["invert", "inverted", "bool", false]] },
+  i2c: { name: "I²C", fields: [["scl", "SCL", "ch", 0], ["sda", "SDA", "ch", 1]] },
+};
+const MAX_DECODE = 400000; // changes in view a decoder takes on
+
+function decodeSpi(d, a, b) {
+  const clk = S.tracks[d.clk], mosi = S.tracks[d.mosi], cs = d.cs >= 0 ? S.tracks[d.cs] : null;
+  const miso = d.miso >= 0 ? S.tracks[d.miso] : null, cpol = d.mode >> 1 & 1, cpha = d.mode & 1;
+  if (!clk || !mosi || clk.init === null || mosi.init === null) return [];
+  const i = clk.upper(a), j = clk.upper(b);
+  if (j - i > MAX_DECODE) return null;
+  const out = [], sampleUp = cpol === cpha;
+  let nb = 0, vo = 0, vi = 0, t0 = 0, frame = -1;
+  for (let k = i; k < j && out.length < 5000; k++) {
+    const t = clk.at(k);
+    if ((clk.levelAt(k + 1) === 1) !== sampleUp) continue;
+    if (cs) {
+      const ci = cs.upper(t);
+      if (cs.levelAt(ci) !== 0) { nb = 0; vo = vi = 0; continue; }
+      if (ci !== frame) { frame = ci; nb = 0; vo = vi = 0; }
+    }
+    if (nb === 0) t0 = t;
+    vo = vo << 1 | mosi.levelAtTime(t);
+    if (miso) vi = vi << 1 | miso.levelAtTime(t);
+    if (++nb === 8) {
+      out.push({ t0, t1: t, text: hex(vo) + (miso ? " / " + hex(vi) : ""), ch: charOf(vo) });
+      nb = 0; vo = vi = 0;
+    }
+  }
+  return out;
+}
+
+function decodeUart(d, a, b) {
+  const tr = S.tracks[d.ch];
+  if (!tr || tr.init === null || !(d.baud > 0)) return [];
+  const bit = 1e9 / d.baud, inv = d.invert ? 1 : 0, out = [];
+  const i = tr.upper(a - 11 * bit), j = tr.upper(b);
+  if (j - i > MAX_DECODE) return null;
+  let busy = -Infinity;
+  for (let k = i; k < j && out.length < 5000; k++) {
+    const t = tr.at(k);
+    // A start bit: the line leaving its idle level.
+    if (t < busy || (tr.levelAt(k + 1) ^ inv) !== 0) continue;
+    let v = 0;
+    for (let n = 0; n < 8; n++) v |= (tr.levelAtTime(t + (1.5 + n) * bit) ^ inv) << n;
+    out.push({ t0: t, t1: t + 10 * bit, text: hex(v), ch: charOf(v) });
+    busy = t + 9.5 * bit;
+  }
+  return out;
+}
+
+function decodeI2c(d, a, b) {
+  const scl = S.tracks[d.scl], sda = S.tracks[d.sda];
+  if (!scl || !sda || scl.init === null || sda.init === null) return [];
+  let i = scl.upper(a), j = sda.upper(a);
+  const ie = scl.upper(b), je = sda.upper(b);
+  if (ie - i + je - j > MAX_DECODE) return null;
+  let sclL = scl.levelAt(i), sdaL = sda.levelAt(j), bits = 0, v = 0, t0 = 0, first = false;
+  const out = [];
+  while ((i < ie || j < je) && out.length < 5000) {
+    const ts = i < ie ? scl.at(i) : Infinity, td = j < je ? sda.at(j) : Infinity;
+    if (td < ts) {
+      const nl = sda.levelAt(j + 1);
+      j++;
+      if (sclL === 1) {
+        if (nl === 0) { out.push({ t0: td, t1: td, text: "S" }); bits = 0; v = 0; first = true; }
+        else { out.push({ t0: td, t1: td, text: "P" }); bits = -1; }
+      }
+      sdaL = nl;
+    } else {
+      const nl = scl.levelAt(i + 1);
+      i++;
+      if (nl === 1 && bits >= 0) {
+        if (bits === 0) t0 = ts;
+        if (bits < 8) { v = v << 1 | sdaL; bits++; }
+        else {
+          const ack = sdaL === 0 ? "A" : "N";
+          out.push(first ? { t0, t1: ts, text: `${hex(v >> 1)} ${v & 1 ? "R" : "W"} ${ack}` } :
+                           { t0, t1: ts, text: `${hex(v)} ${ack}`, ch: charOf(v) });
+          first = false; bits = 0; v = 0;
+        }
+      }
+      sclL = nl;
+    }
+  }
+  return out;
+}
+
+function decode(d, a, b) {
+  return d.type === "spi" ? decodeSpi(d, a, b) : d.type === "uart" ? decodeUart(d, a, b) : decodeI2c(d, a, b);
+}
+
+function addDecoder(type) {
+  const d = { type };
+  DEC[type].fields.forEach(([k, , , dflt]) => { d[k] = dflt; });
+  S.decoders.push(d);
+  drawDecoderForms(); layout();
+}
+
+function drawDecoderForms() {
+  const chs = S.meta ? S.meta.channels : [];
+  const box = $("decs");
+  box.innerHTML = "";
+  S.decoders.forEach((d, k) => {
+    const card = document.createElement("div");
+    card.className = "card";
+    card.innerHTML = `<div class="head"><span class="sw" style="background:${DEC_COLORS[k % DEC_COLORS.length]}"></span>${DEC[d.type].name}<button>Remove</button></div><div class="fields"></div>`;
+    card.querySelector("button").onclick = () => { S.decoders.splice(k, 1); drawDecoderForms(); layout(); };
+    const fields = card.querySelector(".fields");
+    DEC[d.type].fields.forEach(([key, label, kind]) => {
+      const l = document.createElement("label");
+      l.textContent = label;
+      let el;
+      if (kind === "ch") {
+        el = document.createElement("select");
+        el.innerHTML = (key === "miso" || key === "cs" ? `<option value="-1">none</option>` : "") +
+          chs.map(c => `<option value="${c.ch}">ch${c.ch} ${esc(chName(c.ch) || c.pin)}</option>`).join("");
+        el.value = String(d[key]);
+        el.onchange = () => { d[key] = Number(el.value); S.dirty = true; };
+      } else if (kind === "num") {
+        el = document.createElement("input");
+        el.type = "number"; el.value = d[key];
+        el.onchange = () => { d[key] = Number(el.value); S.dirty = true; };
+      } else {
+        el = document.createElement("input");
+        el.type = "checkbox"; el.checked = d[key]; el.style.width = "auto";
+        el.onchange = () => { d[key] = el.checked; S.dirty = true; };
+      }
+      fields.appendChild(l); fields.appendChild(el);
+    });
+    box.appendChild(card);
+  });
+}
+
+// ---- geometry ----
+
+const plot = $("plot"), cv = $("cv"), ctx = cv.getContext("2d"), ov = $("ov"), octx = ov.getContext("2d");
+const mini = $("mini"), mctx = mini.getContext("2d");
+const LABEL = 172, RULER = 30;
+let W = 800, H = 400, rowH = 26, dpr = 1, colors = {};
+
+function readColors() {
+  const cs = getComputedStyle(document.documentElement);
+  ["bg", "panel", "panel-2", "plot", "row-alt", "grid", "border", "ink", "ink-2", "ink-3", "accent", "sel",
+   "mark", "trig", "critical", "marker-a", "marker-b"].forEach(k => { colors[k] = cs.getPropertyValue("--" + k).trim(); });
+}
+
+function layout() {
+  S.rows = [];
+  if (S.meta) S.meta.channels.forEach(c => { if (!chHidden(c.ch)) S.rows.push({ kind: "ch", ch: c.ch }); });
+  S.decoders.forEach((d, k) => S.rows.push({ kind: "dec", k }));
+  dpr = window.devicePixelRatio || 1;
+  W = plot.clientWidth;
+  const avail = plot.clientHeight, n = Math.max(1, S.rows.length);
+  rowH = Math.max(32, Math.min(60, Math.floor((avail - RULER - 2) / n)));
+  H = Math.max(avail, RULER + rowH * n + 2);
+  for (const c of [cv, ov]) {
+    c.style.width = W + "px"; c.style.height = H + "px";
+    c.width = Math.round(W * dpr); c.height = Math.round(H * dpr);
+  }
+  mini.width = Math.round(mini.clientWidth * dpr); mini.height = Math.round(38 * dpr);
+  readColors();
+  S.dirty = true; S.overlayDirty = true;
+}
+
+function dataEnd() { return S.now[0]; }
+function plotW() { return Math.max(50, W - LABEL - 6); }
+function xOf(t) { return LABEL + (t - S.view.a) / (S.view.b - S.view.a) * plotW(); }
+function tOf(x) { return S.view.a + (x - LABEL) / plotW() * (S.view.b - S.view.a); }
+function nsPerPx() { return (S.view.b - S.view.a) / plotW(); }
+function rowAt(y) { const i = Math.floor((y - RULER) / rowH); return y >= RULER && i >= 0 && i < S.rows.length ? i : -1; }
+function rowY(i) { return RULER + i * rowH; }
+// A row's high and low levels, with a strip above and below for the pointer's width and period arrows.
+function levels(y) {
+  const pad = Math.max(8, Math.min(15, Math.round(rowH * 0.25)));
+  return [y + pad, y + rowH - pad];
+}
+
+function tzero() {
+  if (S.tzero === "trig") { const e = S.events.find(e => e.kind === "trig"); return e ? e.t : 0; }
+  if (S.tzero === "a" && S.markers[0] !== null) return S.markers[0];
+  return 0;
+}
+
+function setView(a, b) {
+  const span = Math.max(20, b - a);
+  S.view = { a, b: a + span };
+  S.dirty = true; S.overlayDirty = true;
+}
+function zoomAt(t, k) {
+  const a = t - (t - S.view.a) * k, b = t + (S.view.b - t) * k;
+  if (b - a < 20) return;
+  setView(a, b);
+}
+function setFollow(on) { S.follow = on; $("follow").classList.toggle("on", on); S.dirty = true; }
+function fitAll() { setFollow(false); setView(0, Math.max(1000, dataEnd())); }
+function centerOn(t) { const span = S.view.b - S.view.a; setFollow(false); setView(t - span / 2, t + span / 2); }
+
+// ---- the waveforms: drawn when the data or the view changes ----
+
+function niceStep(span, px) {
+  const raw = span / Math.max(2, px / 120), p = Math.pow(10, Math.floor(Math.log10(raw)));
+  for (const m of [1, 2, 5, 10]) if (m * p >= raw) return m * p;
+  return 10 * p;
+}
+
+function unitOf(step) { return step >= 1e9 ? [1e9, "s"] : step >= 1e6 ? [1e6, "ms"] : step >= 1e3 ? [1e3, "µs"] : [1, "ns"]; }
+
+function drawRuler() {
+  const { a, b } = S.view, step = niceStep(b - a, plotW()), tz = tzero();
+  // The unit the times' size calls for; as many decimals as the step needs.
+  const big = Math.max(Math.abs(a - tz), Math.abs(b - tz));
+  const [u, un] = unitOf(Math.max(step, big >= 1e9 ? 1e9 : big >= 1e6 ? 1e6 : big >= 1e3 ? 1e3 : 1));
+  const d = Math.max(0, Math.ceil(-Math.log10(step / u) - 1e-9));
+  ctx.fillStyle = colors.panel; ctx.fillRect(0, 0, W, RULER);
+  ctx.strokeStyle = colors.border; ctx.beginPath(); ctx.moveTo(0, RULER - 0.5); ctx.lineTo(W, RULER - 0.5); ctx.stroke();
+  ctx.font = "11px system-ui, sans-serif"; ctx.textBaseline = "middle";
+  const first = Math.ceil((a - tz) / step) * step + tz;
+  for (let t = first - step; t <= b + step; t += step / 5) {
+    const k = Math.round((t - tz) / (step / 5));
+    const x = Math.round(xOf(t)) + 0.5;
+    if (x < LABEL || x > W) continue;
+    const major = k % 5 === 0;
+    ctx.strokeStyle = major ? colors["ink-3"] : colors.border;
+    ctx.beginPath(); ctx.moveTo(x, major ? RULER - 9 : RULER - 4); ctx.lineTo(x, RULER - 1); ctx.stroke();
+    if (major) {
+      ctx.strokeStyle = colors.grid;
+      ctx.beginPath(); ctx.moveTo(x, RULER); ctx.lineTo(x, H); ctx.stroke();
+      ctx.fillStyle = colors["ink-2"];
+      const v = (t - tz) / u;
+      ctx.fillText(group((Math.abs(v) < 1e-12 ? 0 : v).toFixed(d)) + " " + un, x + 4, 11);
+    }
+  }
+  ctx.fillStyle = colors.panel; ctx.fillRect(0, 0, LABEL, RULER);
+  ctx.fillStyle = colors["ink-3"]; ctx.font = "11px system-ui, sans-serif";
+  ctx.fillText(S.tzero === "start" ? "from the start" : S.tzero === "trig" ? "from the trigger" : "from marker A", 10, 11);
+  ctx.fillText(fmtTime(step) + " a division", 10, 22);
+}
+
+function drawTrack(tr, y, color, end) {
+  const { a, b } = S.view, pw = plotW(), [hi, lo] = levels(y);
+  if (tr.init === null) return;
+  const right = Math.min(b, end);
+  if (right <= a) return;
+  let i = tr.upper(a), lvl = tr.levelAt(i);
+  const iEnd = tr.upper(right);
+  ctx.strokeStyle = color; ctx.lineWidth = 1.5; ctx.lineJoin = "miter";
+  // A faint fill under the high level, which makes the pulses easy to read.
+  const highs = [];
+  let hx = lvl ? LABEL : null;
+  ctx.beginPath();
+  let yy = lvl ? hi : lo;
+  ctx.moveTo(LABEL, yy);
+  if (iEnd - i <= pw * 2) {
+    for (let k = i; k < iEnd; k++) {
+      const xt = Math.round(xOf(tr.at(k))) + 0.5;
+      ctx.lineTo(xt, yy);
+      if (lvl) highs.push([hx, xt]); else hx = xt;
+      lvl ^= 1; yy = lvl ? hi : lo;
+      ctx.lineTo(xt, yy);
+    }
+    const xr = xOf(right);
+    ctx.lineTo(xr, yy);
+    if (lvl) highs.push([hx, xr]);
+    ctx.stroke();
+    ctx.globalAlpha = 0.09; ctx.fillStyle = color;
+    for (const [x0, x1] of highs) ctx.fillRect(x0, hi, x1 - x0, lo - hi);
+    ctx.globalAlpha = 1;
+    return;
+  }
+  // Too many changes to draw each: one binary search per pixel column, and a block where a column holds more than one.
+  const tpp = (b - a) / pw, xr = xOf(right), busy = [];
+  for (let col = 0; LABEL + col < xr; col++) {
+    const j = tr.upper(a + (col + 1) * tpp), xc = LABEL + col;
+    if (j - i > 1) {
+      busy.push(xc);
+      lvl = tr.levelAt(j); yy = lvl ? hi : lo;
+      ctx.moveTo(xc + 1, yy);
+    } else if (j - i === 1) {
+      ctx.lineTo(xc + 0.5, yy); lvl ^= 1; yy = lvl ? hi : lo; ctx.lineTo(xc + 0.5, yy);
+    }
+    i = j;
+  }
+  ctx.lineTo(xr, yy);
+  ctx.stroke();
+  ctx.globalAlpha = 0.55; ctx.fillStyle = color;
+  for (let k = 0; k < busy.length; k++) {
+    let e = k;
+    while (e + 1 < busy.length && busy[e + 1] === busy[e] + 1) e++;
+    ctx.fillRect(busy[k], hi, busy[e] - busy[k] + 1, lo - hi);
+    k = e;
+  }
+  ctx.globalAlpha = 1;
+}
+
+function roundRect(c, x, y, w, h, r) {
+  c.beginPath();
+  c.moveTo(x + r, y); c.lineTo(x + w - r, y); c.quadraticCurveTo(x + w, y, x + w, y + r);
+  c.lineTo(x + w, y + h - r); c.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  c.lineTo(x + r, y + h); c.quadraticCurveTo(x, y + h, x, y + h - r);
+  c.lineTo(x, y + r); c.quadraticCurveTo(x, y, x + r, y);
+}
+
+function drawDecoded(res, y, color) {
+  const top = y + 4, h = rowH - 8;
+  ctx.font = "11.5px ui-monospace, SFMono-Regular, Menlo, monospace"; ctx.textBaseline = "middle";
+  if (res === null) {
+    ctx.fillStyle = colors["ink-3"]; ctx.font = "12px system-ui, sans-serif";
+    ctx.fillText("too many changes in view to decode: zoom in", LABEL + 8, y + rowH / 2);
+    return;
+  }
+  let lastX = -1;
+  for (const r of res) {
+    const x0 = xOf(r.t0), x1 = Math.max(xOf(r.t1), x0 + 2);
+    if (x1 < LABEL || x0 > W) continue;
+    if (x1 - x0 < 3 && x0 - lastX < 2) continue;
+    lastX = x0;
+    if (r.t0 === r.t1) {
+      ctx.strokeStyle = colors.trig; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(x0 + 0.5, top); ctx.lineTo(x0 + 0.5, top + h); ctx.stroke();
+      ctx.fillStyle = colors.trig; ctx.fillText(r.text, x0 + 3, y + rowH / 2);
+      continue;
+    }
+    ctx.globalAlpha = 0.18; ctx.fillStyle = color;
+    roundRect(ctx, x0, top, x1 - x0, h, Math.min(4, (x1 - x0) / 2)); ctx.fill();
+    ctx.globalAlpha = 1; ctx.strokeStyle = color; ctx.lineWidth = 1; ctx.stroke();
+    const label = r.ch && r.ch !== "." ? `${r.text} '${r.ch}'` : r.text;
+    const fits = [label, r.text, r.ch && r.ch !== "." ? r.ch : ""].find(l => l && ctx.measureText(l).width < x1 - x0 - 6);
+    if (fits) { ctx.fillStyle = colors.ink; ctx.fillText(fits, x0 + 4, y + rowH / 2); }
+  }
+}
+
+function drawLabel(i, y, title, sub, color, sub2) {
+  if (i % 2) { ctx.fillStyle = colors["row-alt"]; ctx.fillRect(0, y, W, rowH); }
+  ctx.fillStyle = colors.panel; ctx.fillRect(0, y, LABEL, rowH);
+  ctx.fillStyle = color; ctx.fillRect(0, y + 2, 4, rowH - 4);
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = colors.ink; ctx.font = "600 12px system-ui, sans-serif";
+  ctx.fillText(title, 12, rowH >= 32 ? y + rowH / 2 - 7 : y + rowH / 2);
+  if (rowH >= 32) {
+    ctx.fillStyle = colors["ink-3"]; ctx.font = "11px system-ui, sans-serif";
+    ctx.fillText(sub2, 12, y + rowH / 2 + 8);
+  }
+  ctx.fillStyle = colors["ink-2"]; ctx.font = "12px system-ui, sans-serif";
+  const subX = rowH >= 32 ? 64 : 48;
+  let s = sub;
+  while (s && ctx.measureText(s).width > LABEL - subX - 8) s = s.slice(0, -1);
+  ctx.fillText(s, subX, rowH >= 32 ? y + rowH / 2 - 7 : y + rowH / 2);
+  ctx.strokeStyle = colors.border; ctx.beginPath(); ctx.moveTo(LABEL - 0.5, y); ctx.lineTo(LABEL - 0.5, y + rowH); ctx.stroke();
+}
+
+function draw() {
+  if (S.follow && S.t0 !== null) {
+    const span = S.view.b - S.view.a, end = dataEnd();
+    S.view = { a: end - span, b: end };
+  }
+  Spill.missing = false;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = colors.plot; ctx.fillRect(0, 0, W, H);
+  if (!S.meta) return;
+  drawRuler();
+  const end = dataEnd(), a = Math.max(0, S.view.a), b = Math.min(S.view.b, end);
+  S.decoded = S.decoders.map(d => decode(d, a, b));
+  S.rows.forEach((r, i) => {
+    const y = rowY(i);
+    if (r.kind === "ch") {
+      const c = S.meta.channels[r.ch], name = chName(r.ch);
+      const off = S.recorded && !S.recorded.has(r.ch);
+      drawLabel(i, y, "ch" + r.ch, name || c.pin, off ? colors["ink-3"] : chColor(r.ch), name ? c.pin + (c.from ? " · from " + c.from : "") : "GPI" + c.gpi);
+      ctx.save(); ctx.beginPath(); ctx.rect(LABEL, y, plotW(), rowH); ctx.clip();
+      if (off) ctx.globalAlpha = 0.35;
+      drawTrack(S.tracks[r.ch], y, chColor(r.ch), S.now[c.pru]);
+      ctx.globalAlpha = 1;
+      if (!off) { drawHoles(S.holes[c.pru], y); drawHoles(S.chHoles[r.ch], y); }
+      ctx.restore();
+      if (off) {
+        ctx.font = "600 10.5px system-ui, sans-serif"; ctx.textBaseline = "middle";
+        const tw = ctx.measureText("not recorded").width + 12, tx = W - tw - 10;
+        ctx.fillStyle = colors.panel; roundRect(ctx, tx, y + rowH / 2 - 8, tw, 16, 4); ctx.fill();
+        ctx.fillStyle = colors["ink-3"]; ctx.fillText("not recorded", tx + 6, y + rowH / 2 + 0.5);
+      }
+    } else {
+      const d = S.decoders[r.k], color = DEC_COLORS[r.k % DEC_COLORS.length];
+      drawLabel(i, y, DEC[d.type].name, "analyzer " + (r.k + 1), color, "");
+      ctx.save(); ctx.beginPath(); ctx.rect(LABEL, y, plotW(), rowH); ctx.clip();
+      drawDecoded(S.decoded[r.k], y, color);
+      ctx.restore();
+    }
+  });
+  // No data yet past the newest tick.
+  const xe = xOf(end);
+  if (xe < W) { ctx.fillStyle = colors.sel; ctx.globalAlpha = 0.5; ctx.fillRect(Math.max(LABEL, xe), RULER, W - Math.max(LABEL, xe), H - RULER); ctx.globalAlpha = 1; }
+  // Marks, trigger hits, and gaps: a line down every row, and a flag on the ruler.
+  ctx.save(); ctx.beginPath(); ctx.rect(LABEL, 0, plotW(), H); ctx.clip();
+  ctx.font = "10.5px system-ui, sans-serif";
+  let shown = 0, lastLabel = -1e9;
+  for (let k = lowerEvent(S.view.a); k < S.events.length && shown < 800; k++) {
+    const e = S.events[k];
+    if (e.t > S.view.b) break;
+    shown++;
+    const x = Math.round(xOf(e.t)) + 0.5, col = colors.critical;
+    ctx.strokeStyle = col; ctx.lineWidth = 1; ctx.setLineDash([3, 3]);
+    ctx.globalAlpha = 0.6; ctx.beginPath(); ctx.moveTo(x, RULER); ctx.lineTo(x, H); ctx.stroke(); ctx.globalAlpha = 1;
+    ctx.fillStyle = col;
+    ctx.beginPath(); ctx.moveTo(x - 4, RULER - 8); ctx.lineTo(x + 4, RULER - 8); ctx.lineTo(x, RULER - 2); ctx.fill();
+    if (x - lastLabel > 52) {
+      ctx.fillText("lost", x + 5, RULER - 7);
+      lastLabel = x;
+    }
+  }
+  ctx.setLineDash([]);
+  ctx.restore();
+}
+
+// A PRU's holes across a row: a band where its pins are unknown, at least
+// a pixel wide, one search a band, so a view of a million costs no more
+// than its width.
+function drawHoles(h, y) {
+  if (!h.n) return;
+  const xEnd = LABEL + plotW();
+  ctx.fillStyle = colors.critical;
+  ctx.globalAlpha = 0.22;
+  let k = h.find(tOf(LABEL));
+  while (k < h.n) {
+    const x0 = Math.max(LABEL, xOf(h.a[k]));
+    if (x0 > xEnd) break;
+    const x1 = Math.max(x0 + 1, Math.min(xEnd, xOf(h.b[k])));
+    ctx.fillRect(x0, y + 1, x1 - x0, rowH - 2);
+    if (x1 - x0 > 46) {
+      ctx.globalAlpha = 0.9; ctx.font = "600 10.5px system-ui, sans-serif"; ctx.textBaseline = "middle";
+      ctx.fillText("no data", x0 + 4, y + rowH / 2);
+      ctx.globalAlpha = 0.22;
+    }
+    k = Math.max(k + 1, h.find(tOf(x1 + 1)));
+  }
+  ctx.globalAlpha = 1;
+}
+
+// Events are kept in arrival order, which is time order per stream: close enough to search.
+function lowerEvent(t) {
+  let lo = 0, hi = S.events.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (S.events[m].t < t) lo = m + 1; else hi = m; }
+  return Math.max(0, lo - 1);
+}
+
+// ---- measuring at the pointer ----
+
+// The pulse under t: its level, its edges, its width, and the cycle it starts.
+function pulseAt(tr, t) {
+  if (!tr || tr.init === null) return null;
+  const i = tr.upper(t), lvl = tr.levelAt(i);
+  const r = { lvl, t0: i > 0 ? tr.at(i - 1) : null, t1: i < tr.n ? tr.at(i) : null };
+  if (r.t0 !== null && r.t1 !== null) r.width = r.t1 - r.t0;
+  // A cycle: from this pulse's first edge to the next edge going the same way; or, at the end, the one before.
+  if (r.t0 !== null && i + 1 < tr.n) { r.c0 = r.t0; r.c1 = tr.at(i + 1); }
+  else if (i >= 2 && r.t1 !== null) { r.c0 = tr.at(i - 2); r.c1 = r.t1; }
+  if (r.c0 !== undefined) {
+    r.period = r.c1 - r.c0;
+    const high = r.c0 === r.t0 ? (lvl ? r.width : r.period - r.width) : (lvl ? r.period - (r.t1 - r.t0 || 0) : r.width);
+    if (r.width !== undefined && isFinite(high)) r.duty = Math.max(0, Math.min(1, high / r.period));
+  }
+  return r;
+}
+
+// Changes within 40 pixels of t, for a view too zoomed out to see one pulse:
+// how many, and the frequency from the median time between rising edges,
+// so a run of edges reads at its own rate, not diluted by the gaps around it.
+function densityAt(tr, t) {
+  const w = 40 * nsPerPx(), i0 = tr.upper(t - w), i1 = tr.upper(t + w), n = i1 - i0;
+  const first = tr.levelAt(i0 + 1) === 1 ? i0 : i0 + 1;
+  const rises = first < i1 ? Math.floor((i1 - 1 - first) / 2) + 1 : 0;
+  let hz = NaN;
+  if (rises >= 2 && rises <= 4000) {
+    const gaps = [];
+    for (let k = first; k + 2 < i1; k += 2) gaps.push(tr.at(k + 2) - tr.at(k));
+    gaps.sort((x, y) => x - y);
+    hz = 1e9 / gaps[gaps.length >> 1];
+  } else if (rises > 4000) {
+    hz = (rises - 1) / (tr.at(first + 2 * (rises - 1)) - tr.at(first)) * 1e9;
+  }
+  return { n, hz, w: 2 * w };
+}
+
+function snapEdge(tr, t) {
+  if (!tr || tr.init === null) return null;
+  const tol = 7 * nsPerPx(), i = tr.upper(t);
+  let best = null;
+  for (const k of [i - 1, i]) {
+    if (k < 0 || k >= tr.n) continue;
+    const tk = tr.at(k);
+    if (Math.abs(tk - t) <= tol && (best === null || Math.abs(tk - t) < Math.abs(best - t))) best = tk;
+  }
+  return best;
+}
+
+function hoverInfo() {
+  const h = S.hover;
+  if (!h || h.row < 0 || h.x < LABEL) return null;
+  const r = S.rows[h.row], t = tOf(h.x);
+  if (t < 0 || t > dataEnd()) return null;
+  if (r.kind === "dec") {
+    const res = S.decoded[r.k];
+    if (!res) return null;
+    const hit = res.find(d => t >= d.t0 - 2 * nsPerPx() && t <= Math.max(d.t1, d.t0 + 3 * nsPerPx()));
+    return hit ? { kind: "dec", r, hit } : null;
+  }
+  const tr = S.tracks[r.ch], holes = holesOf(r.ch), hk = holes.at(t);
+  if (hk) return { kind: "hole", r, t, a: hk[0], b: hk[1] };
+  const dense = densityAt(tr, t);
+  if (tr.upper(t + 1.5 * nsPerPx()) - tr.upper(t - 1.5 * nsPerPx()) > 2) return { kind: "dense", r, t, dense };
+  const p = pulseAt(tr, t);
+  if (!p) return null;
+  // Nothing measured across a hole: an edge at its end is no real edge.
+  if (holes.crosses(p.t0 === null ? -Infinity : p.t0, p.t1 === null ? Infinity : p.t1)) { delete p.width; delete p.duty; p.holed = true; }
+  if (p.c0 !== undefined && holes.crosses(p.c0, p.c1)) { delete p.period; delete p.duty; p.holed = true; }
+  return { kind: "pulse", r, t, p, edge: snapEdge(tr, t) };
+}
+
+function tipHTML(info) {
+  if (info.kind === "dec") {
+    const d = info.hit;
+    return `<div class="t">${esc(d.text)}${d.ch && d.ch !== "." ? " '" + esc(d.ch) + "'" : ""}</div><div class="g">` +
+      `<span>at</span><span class="num">${fmtAt(d.t0)}</span>` +
+      (d.t1 > d.t0 ? `<span>lasts</span><span class="num">${fmtTime(d.t1 - d.t0)}</span>` : "") + `</div>`;
+  }
+  const c = S.meta.channels[info.r.ch], name = chName(info.r.ch) || c.pin;
+  if (info.kind === "hole") {
+    return `<div class="t">ch${c.ch} ${esc(name)}: no data</div><div class="g">` +
+      `<span>from</span><span class="num">${fmtAt(info.a)}</span><span>for</span><span class="num">${fmtTime(info.b - info.a)}</span></div>` +
+      `<div style="opacity:.7;margin-top:3px">not recorded here: a hole where samples were lost</div>`;
+  }
+  if (info.kind === "dense") {
+    return `<div class="t">ch${c.ch} ${esc(name)}</div><div class="g">` +
+      `<span>edges near</span><span class="num">${info.dense.n} in ${fmtTime(info.dense.w)}</span>` +
+      `<span>about</span><span class="num">${fmtHz(info.dense.hz)}</span></div><div style="opacity:.7;margin-top:3px">zoom in to measure one pulse</div>`;
+  }
+  const p = info.p;
+  let g = "";
+  if (p.width !== undefined) g += `<span>${p.lvl ? "high" : "low"} for</span><span class="num">${fmtTime(p.width)}</span>`;
+  else g += `<span>${p.lvl ? "high" : "low"}</span><span>${p.t0 === null ? "since the start" : "until now"}</span>`;
+  if (p.period !== undefined) {
+    g += `<span>period</span><span class="num">${fmtTime(p.period)}</span><span>frequency</span><span class="num">${fmtHz(1e9 / p.period)}</span>`;
+    if (p.duty !== undefined) g += `<span>duty</span><span class="num">${(100 * p.duty).toFixed(2)} %</span>`;
+  }
+  if (info.edge !== null) g += `<span>edge at</span><span class="num">${fmtAt(info.edge)}</span>`;
+  return `<div class="t"><span class="sw" style="background:${chColor(c.ch)}"></span>ch${c.ch} ${esc(name)}</div><div class="g">${g}</div>` +
+    (p.holed ? `<div style="opacity:.7;margin-top:3px">next to a hole: only what it leaves is measured</div>` : "");
+}
+
+function statusHover(info) {
+  if (!info) return "point at a waveform to measure it";
+  if (info.kind === "dec") return `${esc(info.hit.text)} at ${fmtAt(info.hit.t0)}`;
+  const c = S.meta.channels[info.r.ch], name = chName(info.r.ch) || c.pin;
+  if (info.kind === "hole") return `ch${c.ch} ${esc(name)}: <b>no data</b> for ${fmtTime(info.b - info.a)}, not recorded here`;
+  if (info.kind === "dense") return `ch${c.ch} ${esc(name)}: about <b>${fmtHz(info.dense.hz)}</b>, ${info.dense.n} edges near: zoom in`;
+  const p = info.p, parts = [`ch${c.ch} ${esc(name)}`];
+  if (p.width !== undefined) parts.push(`${p.lvl ? "high" : "low"} <b>${fmtTime(p.width)}</b>`);
+  if (p.period !== undefined) parts.push(`period <b>${fmtTime(p.period)}</b>`, `<b>${fmtHz(1e9 / p.period)}</b>`);
+  if (p.duty !== undefined) parts.push(`duty <b>${(100 * p.duty).toFixed(1)} %</b>`);
+  return parts.join(" · ");
+}
+
+// ---- the overlay: the pointer, the markers, the selection ----
+
+function bracket(c, x0, x1, y, color, text) {
+  c.strokeStyle = color; c.fillStyle = color; c.lineWidth = 1.25;
+  c.beginPath(); c.moveTo(x0, y - 4); c.lineTo(x0, y + 4); c.moveTo(x1, y - 4); c.lineTo(x1, y + 4);
+  c.moveTo(x0, y); c.lineTo(x1, y); c.stroke();
+  if (x1 - x0 > 12) {
+    c.beginPath(); c.moveTo(x0, y); c.lineTo(x0 + 5, y - 3); c.lineTo(x0 + 5, y + 3); c.fill();
+    c.beginPath(); c.moveTo(x1, y); c.lineTo(x1 - 5, y - 3); c.lineTo(x1 - 5, y + 3); c.fill();
+  }
+  if (text) pill(c, (x0 + x1) / 2, y, text, color, true);
+}
+
+// A thin measuring arrow from x0 to x1 at y, its value on it.
+function arrow(c, x0, x1, y, text) {
+  y = Math.round(y) + 0.5;
+  c.strokeStyle = colors["ink-2"]; c.fillStyle = colors["ink-2"]; c.lineWidth = 1;
+  c.beginPath(); c.moveTo(x0 + 0.5, y - 3); c.lineTo(x0 + 0.5, y + 3); c.moveTo(x1 - 0.5, y - 3); c.lineTo(x1 - 0.5, y + 3);
+  c.moveTo(x0, y); c.lineTo(x1, y); c.stroke();
+  if (x1 - x0 > 14) {
+    c.beginPath(); c.moveTo(x0 + 1, y); c.lineTo(x0 + 6, y - 2.5); c.lineTo(x0 + 6, y + 2.5); c.fill();
+    c.beginPath(); c.moveTo(x1 - 1, y); c.lineTo(x1 - 6, y - 2.5); c.lineTo(x1 - 6, y + 2.5); c.fill();
+  }
+  c.font = "600 11px system-ui, sans-serif";
+  const w = c.measureText(text).width + 8;
+  let x = (x0 + x1) / 2 - w / 2;
+  x = Math.max(LABEL + 2, Math.min(W - w - 2, x));
+  c.fillStyle = colors.plot; c.fillRect(x, y - 7, w, 14);
+  c.fillStyle = colors.ink; c.textBaseline = "middle"; c.fillText(text, x + 4, y + 0.5);
+}
+
+// Black or white, whichever reads better on color (#rrggbb).
+function inkOn(color) {
+  const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(color.trim());
+  if (!m) return "#fff";
+  const [r, g, b] = m.slice(1).map(h => { const v = parseInt(h, 16) / 255; return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.4 ? "#111" : "#fff";
+}
+
+function pill(c, x, y, text, color, center) {
+  c.font = "600 11px system-ui, sans-serif";
+  const w = c.measureText(text).width + 10, h = 16;
+  let px = center ? x - w / 2 : x;
+  px = Math.max(LABEL + 2, Math.min(W - w - 2, px));
+  c.fillStyle = color; roundRect(c, px, y - h / 2, w, h, 4); c.fill();
+  c.fillStyle = inkOn(color); c.textBaseline = "middle"; c.fillText(text, px + 5, y + 0.5);
+}
+
+function drawOverlay() {
+  octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  octx.clearRect(0, 0, W, H);
+  if (!S.meta) return;
+  octx.save(); octx.beginPath(); octx.rect(LABEL, 0, plotW(), H); octx.clip();
+  // The selection.
+  if (S.sel) {
+    const x0 = xOf(Math.min(S.sel.a, S.sel.b)), x1 = xOf(Math.max(S.sel.a, S.sel.b));
+    octx.fillStyle = colors.sel; octx.fillRect(x0, RULER, x1 - x0, H - RULER);
+    octx.strokeStyle = colors.accent; octx.lineWidth = 1;
+    octx.beginPath(); octx.moveTo(x0 + 0.5, RULER); octx.lineTo(x0 + 0.5, H); octx.moveTo(x1 - 0.5, RULER); octx.lineTo(x1 - 0.5, H); octx.stroke();
+    bracket(octx, x0, x1, RULER - 8, colors.accent, fmtTime(Math.abs(S.sel.b - S.sel.a)));
+  }
+  // The markers.
+  const mcol = [colors["marker-a"], colors["marker-b"]];
+  S.markers.forEach((t, k) => {
+    if (t === null) return;
+    const x = Math.round(xOf(t)) + 0.5;
+    octx.strokeStyle = mcol[k]; octx.lineWidth = 1.5; octx.setLineDash([5, 3]);
+    octx.beginPath(); octx.moveTo(x, RULER); octx.lineTo(x, H); octx.stroke(); octx.setLineDash([]);
+    pill(octx, x - 7, RULER - 8, k ? "B" : "A", mcol[k], false);
+  });
+  if (S.markers[0] !== null && S.markers[1] !== null) {
+    const x0 = xOf(Math.min(...S.markers)), x1 = xOf(Math.max(...S.markers));
+    bracket(octx, x0, x1, H - 12, colors.accent, "Δ " + fmtTime(Math.abs(S.markers[1] - S.markers[0])));
+  }
+  // The pointer.
+  const h = S.hover, info = h ? hoverInfo() : null;
+  if (h && h.x >= LABEL && h.y >= 0) {
+    const x = Math.round(h.x) + 0.5;
+    octx.strokeStyle = colors["ink-3"]; octx.lineWidth = 1; octx.setLineDash([2, 3]);
+    octx.beginPath(); octx.moveTo(x, RULER); octx.lineTo(x, H); octx.stroke(); octx.setLineDash([]);
+    pill(octx, h.x, 9, fmtAt(tOf(h.x)), colors.ink, true);
+    if (h.row >= 0) {
+      const y = rowY(h.row);
+      octx.fillStyle = colors.sel; octx.fillRect(LABEL, y, plotW(), rowH);
+    }
+  }
+  if (info && info.kind === "pulse") {
+    const p = info.p, y = rowY(h.row), color = chColor(info.r.ch), [hi, lo] = levels(y);
+    if (p.t0 !== null && p.t1 !== null) {
+      const x0 = xOf(p.t0), x1 = xOf(p.t1);
+      octx.strokeStyle = colors["ink-3"]; octx.lineWidth = 1; octx.setLineDash([3, 3]);
+      octx.beginPath(); octx.moveTo(x0 + 0.5, RULER); octx.lineTo(x0 + 0.5, H); octx.moveTo(x1 + 0.5, RULER); octx.lineTo(x1 + 0.5, H); octx.stroke();
+      octx.setLineDash([]);
+      // The pulse's width just above its high level, the cycle's period just below its low level.
+      if (p.width !== undefined) arrow(octx, x0, x1, hi - 5, fmtTime(p.width));
+    }
+    if (p.period !== undefined) arrow(octx, xOf(p.c0), xOf(p.c1), lo + 5, fmtTime(p.period));
+    if (info.edge !== null) {
+      const xe = xOf(info.edge);
+      octx.fillStyle = color; octx.beginPath(); octx.arc(xe, (hi + lo) / 2, 4, 0, 2 * Math.PI); octx.fill();
+    }
+  }
+  octx.restore();
+  // The tooltip and the status bar.
+  const tip = $("tip");
+  if (info && h && !S.drag) {
+    tip.innerHTML = tipHTML(info);
+    tip.style.display = "block";
+    // At the right end of the row pointed at, centered on it, kept inside the plot.
+    const th = tip.offsetHeight, ph = plot.clientHeight;
+    const ty = rowY(h.row) + rowH / 2 - th / 2 - plot.scrollTop;
+    tip.style.top = Math.max(4, Math.min(ph - th - 4, ty)) + "px";
+  } else {
+    tip.style.display = "none";
+  }
+  $("s-hover").innerHTML = statusHover(info);
+}
+
+// ---- the overview: the whole capture's activity, and where the view is ----
+
+let miniAt = 0;
+function drawMini(force) {
+  const now = performance.now();
+  if (!force && now - miniAt < 400) return;
+  miniAt = now;
+  const w = mini.width / dpr, h = 38, end = Math.max(1, dataEnd());
+  mctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  mctx.fillStyle = colors.panel; mctx.fillRect(0, 0, w, h);
+  if (!S.meta || S.t0 === null) return;
+  const n = Math.max(20, Math.floor(w / 2)), counts = new Float64Array(n);
+  let max = 1;
+  for (const r of S.rows) {
+    if (r.kind !== "ch") continue;
+    const tr = S.tracks[r.ch];
+    if (tr.init === null || !tr.n) continue;
+    let prev = 0;
+    for (let k = 0; k < n; k++) {
+      const j = tr.upper(end * (k + 1) / n);
+      counts[k] += j - prev; prev = j;
+    }
+  }
+  for (let k = 0; k < n; k++) max = Math.max(max, counts[k]);
+  const bw = w / n;
+  mctx.fillStyle = colors.accent;
+  for (let k = 0; k < n; k++) {
+    if (!counts[k]) continue;
+    const v = Math.log1p(counts[k]) / Math.log1p(max), bh = Math.max(1, v * (h - 10));
+    mctx.globalAlpha = 0.25 + 0.6 * v;
+    mctx.fillRect(k * bw, h - 4 - bh, Math.max(1, bw - 0.5), bh);
+  }
+  mctx.globalAlpha = 1;
+  const x0 = Math.max(0, S.view.a / end * w), x1 = Math.min(w, S.view.b / end * w);
+  mctx.fillStyle = colors.sel; mctx.fillRect(x0, 0, Math.max(2, x1 - x0), h);
+  mctx.strokeStyle = colors.accent; mctx.lineWidth = 1.5; mctx.strokeRect(x0 + 0.75, 0.75, Math.max(2, x1 - x0) - 1.5, h - 1.5);
+}
+
+// ---- the side panel ----
+
+// A channel over [a, b]: its edges, frequency, time high, and mean widths;
+// with its PRU's holes in it, over only the time they leave known.
+function measure(tr, a, b, holes) {
+  if (tr.init === null || b <= a) return null;
+  if (holes.crosses(a, b)) return measureHoled(tr, a, b, holes);
+  const i = tr.upper(a), j = tr.upper(b), n = j - i;
+  const firstUp = (tr.levelAt(i) === 0) ? i : i + 1;
+  const rises = firstUp < j ? Math.floor((j - 1 - firstUp) / 2) + 1 : 0;
+  const falls = n - rises;
+  let high = 0;
+  if (n <= 200000) {
+    let t = a, lvl = tr.levelAt(i);
+    for (let k = i; k < j; k++) { const tk = tr.at(k); if (lvl) high += tk - t; t = tk; lvl ^= 1; }
+    if (lvl) high += b - t;
+  } else {
+    const N = 4000;
+    for (let k = 0; k < N; k++) high += tr.levelAtTime(a + (k + 0.5) * (b - a) / N);
+    high = high / N * (b - a);
+  }
+  const period = rises >= 2 ? (tr.at(firstUp + 2 * (rises - 1)) - tr.at(firstUp)) / (rises - 1) : NaN;
+  return { n, period, high, known: b - a, hiW: rises ? high / rises : NaN, loW: falls ? ((b - a) - high) / falls : NaN };
+}
+
+// Each time between two edges that crosses no hole: an edge at a hole's
+// end is none. Over the first 200,000 edges, at most.
+function measureHoled(tr, a, b, holes) {
+  const i = tr.upper(a);
+  let j = tr.upper(b);
+  if (j - i > 200000) { j = i + 200000; b = tr.at(j); }
+  let t = a, lvl = tr.levelAt(i), known = 0, high = 0, hw = 0, nh = 0, lw = 0, nl = 0;
+  for (let k = i; k <= j; k++) {
+    const tk = k < j ? tr.at(k) : b;
+    if (!holes.crosses(t, tk)) {
+      known += tk - t;
+      if (lvl) high += tk - t;
+      // A whole pulse: from an edge to an edge.
+      if (k > i && k < j) { if (lvl) { hw += tk - t; nh++; } else { lw += tk - t; nl++; } }
+    }
+    t = tk; lvl ^= 1;
+  }
+  return { n: j - i, period: nh && nl ? hw / nh + lw / nl : NaN, high, known, hiW: nh ? hw / nh : NaN, loW: nl ? lw / nl : NaN };
+}
+
+function updateMeasure() {
+  const m = S.markers, kv = [];
+  kv.push(`<span><span class="sw" style="background:${colors["marker-a"]}"></span>A</span><span>${m[0] === null ? "click a waveform" : fmtAt(m[0])}</span>`);
+  kv.push(`<span><span class="sw" style="background:${colors["marker-b"]}"></span>B</span><span>${m[1] === null ? "right-click a waveform" : fmtAt(m[1])}</span>`);
+  if (m[0] !== null && m[1] !== null) {
+    const d = Math.abs(m[1] - m[0]);
+    kv.push(`<span>B − A</span><span><b>${fmtTime(d)}</b></span><span>1 / Δ</span><span>${fmtHz(1e9 / d)}</span>`);
+  }
+  $("markers").innerHTML = kv.join("");
+  if (!S.meta) return;
+  const end = dataEnd();
+  let a, b;
+  if (S.sel && Math.abs(S.sel.b - S.sel.a) > 0) {
+    a = Math.max(0, Math.min(S.sel.a, S.sel.b)); b = Math.min(end, Math.max(S.sel.a, S.sel.b));
+    $("mtitle").textContent = "The selection";
+    $("mhint").textContent = `${fmtTime(b - a)}, from ${fmtAt(a)}. Esc clears it; Z zooms to it.`;
+  } else {
+    a = Math.max(0, S.view.a); b = Math.min(S.view.b, end);
+    $("mtitle").textContent = "The time in view";
+    $("mhint").textContent = `${fmtTime(Math.max(0, b - a))}. Shift-drag to measure a range instead.`;
+  }
+  const span = b - a;
+  let h = `<tr><th>channel</th><th class="r">freq</th><th class="r">duty</th><th class="r" title="the mean time high">+width</th><th class="r" title="the mean time low">−width</th></tr>`;
+  S.rows.forEach(r => {
+    if (r.kind !== "ch") return;
+    const c = S.meta.channels[r.ch], mm = span > 0 ? measure(S.tracks[r.ch], a, b, holesOf(r.ch)) : null;
+    const name = chName(r.ch) || c.pin;
+    h += `<tr title="ch${c.ch} ${esc(c.pin)}${chName(r.ch) ? " " + esc(chName(r.ch)) : ""}: ${mm ? fmtCount(mm.n) : 0} edges"><td><span class="sw" style="background:${chColor(r.ch)}"></span>${c.ch} ${esc(name.slice(0, 10))}</td>`;
+    const duty = mm && mm.known ? (100 * mm.high / mm.known).toFixed(1) + "%" : "–";
+    if (!mm || !mm.n) { h += `<td class="r">–</td><td class="r num">${duty}</td><td class="r">–</td><td class="r">–</td></tr>`; return; }
+    h += `<td class="r num">${isFinite(mm.period) ? fmtHzShort(1e9 / mm.period) : "–"}</td>` +
+      `<td class="r num">${duty}</td>` +
+      `<td class="r num">${isFinite(mm.hiW) ? fmtTime(mm.hiW) : "–"}</td><td class="r num">${isFinite(mm.loW) ? fmtTime(mm.loW) : "–"}</td></tr>`;
+  });
+  $("meas").innerHTML = h;
+}
+
+function updateDecoded() {
+  const q = $("dsearch").value.trim().toLowerCase();
+  let h = "", sum = [];
+  S.decoders.forEach((d, k) => {
+    const res = S.decoded[k];
+    if (res === null) { sum.push(`${DEC[d.type].name} ${k + 1}: too many changes in view, zoom in`); return; }
+    if (!res || !res.length) { sum.push(`${DEC[d.type].name} ${k + 1}: nothing in view`); return; }
+    const text = res.filter(r => r.ch).map(r => r.ch).join("");
+    sum.push(`${DEC[d.type].name} ${k + 1}: ${res.length}${text ? ", “" + esc(text.slice(0, 60)) + "”" : ""}`);
+    let n = 0;
+    for (const r of res) {
+      if (q && !(r.text.toLowerCase().includes(q) || (r.ch || "").toLowerCase() === q || text.toLowerCase().includes(q) && r.ch && q.includes(r.ch.toLowerCase()))) continue;
+      if (++n > 300) break;
+      h += `<tr class="go" data-t="${r.t0}"><td><span class="sw" style="background:${DEC_COLORS[k % DEC_COLORS.length]}"></span>${k + 1}</td><td class="num">${fmtAt(r.t0)}</td><td class="num">${esc(r.text)}</td><td>${r.ch ? esc(r.ch) : ""}</td></tr>`;
+    }
+  });
+  $("dsum").innerHTML = S.decoders.length ? sum.join("<br>") : "Add an analyzer to decode a bus in the time in view.";
+  $("dectab").innerHTML = h ? `<tr><th></th><th>at</th><th>value</th><th></th></tr>` + h : "";
+}
+
+function updateEvents() {
+  const ev = S.events.slice(-300).reverse();
+  let h = `<tr><th>at</th><th class="r">blocks lost</th></tr>`;
+  ev.forEach(e => {
+    h += `<tr class="go" data-t="${e.t}"><td class="num"><span class="sw" style="background:${colors.critical}"></span>${fmtAt(e.t)}</td><td class="r num">${fmtCount(e.value)}</td></tr>`;
+  });
+  $("evtab").innerHTML = ev.length ? h : `<tr><td class="hint">none yet</td></tr>`;
+}
+
+function buildChanList() {
+  if (!S.meta) return;
+  const box = $("chlist");
+  box.innerHTML = "";
+  S.meta.channels.forEach(c => {
+    const row = document.createElement("div");
+    row.className = "chrow";
+    row.innerHTML = `<input type="checkbox" ${chHidden(c.ch) ? "" : "checked"} title="show">` +
+      `<span><button class="color" title="color" style="background:${chColor(c.ch)}"></button> ch${c.ch}</span>` +
+      `<span><input type="text" placeholder="${esc(c.name || "name")}" value="${esc(S.chan.names[c.ch] || "")}"><div class="pin">${esc(c.pin)}${c.from ? " · jumpered from " + esc(c.from) : ""} · PRU0 GPI${c.gpi}</div></span>` +
+      `<span class="pin num" title="edges">${fmtCount(S.tracks[c.ch] ? S.tracks[c.ch].n : 0)}</span>`;
+    const [vis, name] = row.querySelectorAll("input"), color = row.querySelector(".color");
+    vis.onchange = () => {
+      S.chan.hidden = S.chan.hidden.filter(x => x !== c.ch);
+      if (!vis.checked) S.chan.hidden.push(c.ch);
+      saveChan(); layout();
+    };
+    color.onclick = () => {
+      const i = PALETTE.indexOf(chColor(c.ch));
+      S.chan.colors[c.ch] = PALETTE[(i + 1) % PALETTE.length];
+      color.style.background = chColor(c.ch); saveChan(); S.dirty = true;
+    };
+    name.onchange = () => { if (name.value.trim()) S.chan.names[c.ch] = name.value.trim(); else delete S.chan.names[c.ch]; saveChan(); S.dirty = true; drawDecoderForms(); };
+    box.appendChild(row);
+  });
+}
+
+// ---- the capture setup: the sample rate and the channels ----
+
+// What a setup costs, as the board works it out (la_src.c): the fewest
+// bytes a sample the channels' GPI bits fit, at 125 and 62.5 MS/s; then
+// what that writes into the ring, how long the ring holds, and whether the
+// board's reader keeps up live.
+function costOf(hz, chs) {
+  const M = S.meta, period = Math.round(250e6 / hz);
+  let per = 1;
+  if (period <= 4) {
+    const g = chs.reduce((a, c) => a | (1 << M.channels[c].gpi), 0) >>> 0;
+    per = !(g & ~0xff) || !(g & ~0xff00) ? 4 : !(g & ~0xffff) || !(g & ~0xffff00) ? 2 : 1;
+  }
+  const blockNs = M.words * per * period * 4, bps = M.slot * 1e9 / blockNs;
+  return { per, bps, span: M.ring / M.slot * blockNs / 1e9, live: bps <= M.live_bps };
+}
+
+function setModeInfo(m) {
+  if (m.error) {
+    S.modeInfo = null;
+    $("modestate").textContent = m.error;
+    updateModeStatus();
+    return;
+  }
+  const was = S.modeInfo;
+  S.modeInfo = m;
+  S.recorded = new Set(m.channels);
+  // Applying, the board's setup before the one asked for changes nothing;
+  // the one asked for ends it. A change from anywhere else resets the
+  // section to what runs now.
+  const want = S.applying;
+  if (want && m.hz === want.hz && m.channels.join(",") === want.channels.join(",")) doneApplying();
+  if (!S.applying && (!S.cap || !was || JSON.stringify(was) !== JSON.stringify(m))) {
+    S.cap = { hz: m.hz, sel: new Set(m.channels) };
+  }
+  if (was && JSON.stringify(was.channels) !== JSON.stringify(m.channels)) buildChanList();
+  drawCapture();
+  S.dirty = true;
+}
+
+function capChannels() {
+  if (!S.meta || !S.cap) return [];
+  return S.meta.channels.filter(c => S.cap.sel.has(c.ch)).map(c => c.ch);
+}
+
+function fmtRate(hz) { return `${+(hz / 1e6).toPrecision(3)} MS/s`; }
+
+function drawCapture() {
+  if (!S.meta || !S.cap) return;
+  const cap = S.cap, chs = capChannels(), sel = $("caprate");
+  // The rates, each with what it costs for the channels chosen.
+  sel.innerHTML = S.meta.rates.map(hz => {
+    const c = costOf(hz, chs.length ? chs : [0]);
+    return `<option value="${hz}" ${hz === cap.hz ? "selected" : ""}>${fmtRate(hz)} · ${(c.bps / 1e6).toFixed(c.bps < 1e7 ? 1 : 0)} MB/s` +
+      `${c.live ? "" : " · faster than live"}</option>`;
+  }).join("");
+  if (chs.length) {
+    const c = costOf(cap.hz, chs), ns = 1e9 / cap.hz;
+    $("modehint").innerHTML = `PRU0 samples ${chs.length === 1 ? "the channel" : "every channel chosen"} every <b>${fmtTime(ns)}</b>, with no gap, so every pulse ${fmtTime(ns)} or longer shows, timed to ${fmtTime(ns)}. ` +
+      `${c.per === 1 ? "A sample a word" : c.per + " samples a word"}: <b>${(c.bps / 1e6).toFixed(1)} MB/s</b> into the board's ring, which holds the last <b>${fmtTime(c.span * 1e9)}</b>. ` +
+      (c.live ? "The board reads it out as fast as it fills, so this page gets every sample." :
+       `<span class="capwarn">That is more than the board reads out live (${(S.meta.live_bps / 1e6).toFixed(0)} MB/s), so this page has holes;</span> a capture from the MCP server or <code>ai64 la capture</code> that fits in the ring comes whole. ` +
+       (c.per < 4 && cap.hz >= 62.5e6 ? "Channels within GPI bits 0 to 7 or 8 to 15 take a quarter of the bytes." : ""));
+  } else {
+    $("modehint").textContent = "";
+  }
+  $("caplist").innerHTML = `<div class="capgrid">` + S.meta.channels.map(c => {
+    const name = chName(c.ch) || c.pin;
+    return `<label><input type="checkbox" data-ch="${c.ch}" ${cap.sel.has(c.ch) ? "checked" : ""}>` +
+      `<span class="sw" style="background:${chColor(c.ch)}"></span>ch${c.ch} ${esc(name)}</label>`;
+  }).join("") + `</div>`;
+  $("caplist").querySelectorAll("input[type=checkbox]").forEach(el => {
+    el.onchange = () => { const c = Number(el.dataset.ch); if (el.checked) cap.sel.add(c); else cap.sel.delete(c); drawCapture(); };
+  });
+  const run = S.modeInfo;
+  const same = run && run.hz === cap.hz && run.channels.join(",") === chs.join(",");
+  const st = $("modestate");
+  if (!run) st.textContent = st.textContent || "connecting";
+  else if (!chs.length) st.innerHTML = `<span class="capwarn">choose at least one channel</span>`;
+  else if (S.applying) st.textContent = S.applying.sent ? "restarting PRU0" : "connecting";
+  else if (same) st.textContent = S.running ? "running now" : "set on the board; the capture is stopped";
+  else st.textContent = S.running ? "not applied yet" : "not applied yet: the capture is stopped, so Apply starts it";
+  const ap = $("modeapply");
+  ap.textContent = S.running || S.applying ? "Apply" : "Apply and start";
+  ap.disabled = !chs.length || (same && S.running) || !!S.applying;
+  updateModeStatus();
+}
+
+// Apply: ask the board for the setup, starting the capture if it is
+// stopped; S.applying holds what was asked until the board runs it.
+function applyMode() {
+  const chs = capChannels();
+  if (!chs.length || S.applying) return;
+  S.applying = { hz: S.cap.hz, channels: chs, sent: false };
+  S.applying.timer = setTimeout(() => {
+    doneApplying();
+    banner("The setup: the board did not answer in 5 s. Is the stream connected?");
+    drawCapture();
+  }, 5000);
+  if (S.running && S.ws && S.ws.readyState === 1) sendMode();
+  else if (!S.running) clearAll().then(start);
+  drawCapture();
+}
+
+function sendMode() {
+  const a = S.applying;
+  S.ws.send(JSON.stringify({ type: "mode", hz: a.hz, channels: a.channels }));
+  a.sent = true;
+}
+
+function doneApplying() {
+  if (S.applying) clearTimeout(S.applying.timer);
+  S.applying = null;
+}
+
+function updateModeStatus() {
+  const m = S.modeInfo, el = $("s-mode");
+  if (!m) { el.textContent = ""; return; }
+  el.innerHTML = `<b>${fmtRate(m.hz)}</b> · ${m.channels.length} ch` + (m.live ? "" : ` · <span class="capwarn">faster than live</span>`);
+  el.title = `${(m.bps / 1e6).toFixed(1)} MB/s into the board's ring, which holds ${fmtTime(m.span * 1e9)}: the Channels tab sets it`;
+}
+
+// ---- saving, opening, exporting ----
+
+// Channel tr's change i, a block at a time, wherever the blocks are.
+async function cursorAt(tr, i, cur) {
+  const c = (i / CHUNK) | 0;
+  if (cur.c !== c) { cur.arr = await Spill.read(tr, c); cur.c = c; }
+  return tr.time(cur.arr, c, i % CHUNK);
+}
+
+async function upperAsync(tr, t) {
+  const f = tr.firsts;
+  let lo = 0, hi = f.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (f[m] <= t) lo = m + 1; else hi = m; }
+  if (lo === 0) return 0;
+  const c = lo - 1, a = await Spill.read(tr, c), len = c === f.length - 1 ? tr.n - c * CHUNK : CHUNK;
+  return c * CHUNK + tr.search(a, c, len, t);
+}
+
+// The selection, or the time in view, as a VCD file: every channel.
+async function exportVcd() {
+  if (!S.meta) return;
+  let a = Math.max(0, S.view.a), b = Math.min(S.view.b, dataEnd());
+  if (S.sel) { a = Math.max(0, Math.min(S.sel.a, S.sel.b)); b = Math.min(dataEnd(), Math.max(S.sel.a, S.sel.b)); }
+  const chans = S.meta.channels, out = [];
+  out.push(`$date ${new Date().toISOString()} $end\n$version ai64 la, the web viewer $end\n$timescale 1 ns $end\n$scope module la $end\n`);
+  chans.forEach((c, i) => out.push(`$var wire 1 ${String.fromCharCode(33 + i)} ch${c.ch}_${c.pin.replace(".", "_")}${chName(c.ch) ? "_" + chName(c.ch).replace(/\W+/g, "_") : ""} $end\n`));
+  out.push(`$upscope $end\n$enddefinitions $end\n#0\n$dumpvars\n`);
+  const tr = chans.map(c => S.tracks[c.ch]), idx = [], end = [], cur = [], head = [];
+  for (let i = 0; i < chans.length; i++) {
+    idx.push(await upperAsync(tr[i], a)); end.push(await upperAsync(tr[i], b)); cur.push({ c: -1 });
+    head.push(idx[i] < end[i] ? await cursorAt(tr[i], idx[i], cur[i]) : Infinity);
+    out.push(`${tr[i].init === null ? "x" : tr[i].levelAt(idx[i])}${String.fromCharCode(33 + i)}\n`);
+  }
+  out.push("$end\n");
+  let lines = [], last = -1, total = 0;
+  for (;;) {
+    let best = -1, bt = Infinity;
+    for (let i = 0; i < chans.length; i++) if (head[i] < bt) { bt = head[i]; best = i; }
+    if (best < 0) break;
+    const t = Math.round(bt - a);
+    if (t !== last) { lines.push(`#${t}\n`); last = t; }
+    lines.push(`${tr[best].levelAt(idx[best] + 1)}${String.fromCharCode(33 + best)}\n`);
+    idx[best]++;
+    head[best] = idx[best] < end[best] ? await cursorAt(tr[best], idx[best], cur[best]) : Infinity;
+    if (++total % 200000 === 0) { out.push(lines.join("")); lines = []; }
+  }
+  lines.push(`#${Math.round(b - a)}\n`);
+  out.push(lines.join(""));
+  download(new Blob(out, { type: "text/plain" }), "la.vcd");
+}
+
+function download(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url; link.download = name; link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
+/*
+ * A capture file, .lacap: "AI64LA1\n", a little-endian u32 header length
+ * and a u32 0, the header as JSON (meta, now, events, each channel's start
+ * level and change count), padded to 8 bytes, then each channel's change
+ * times in ns as float64, channel by channel.
+ */
+async function saveCapture() {
+  if (!S.meta) return;
+  const header = {
+    format: "ai64-la capture 1", saved: new Date().toISOString(), meta: S.meta, now: S.now,
+    events: S.events, tracks: S.tracks.map(t => ({ ch: t.ch, init: t.init, n: t.n })), mode: S.modeInfo,
+    holes: S.holes.map(h => h.n), chHoles: S.chHoles.map(h => h.n),
+  };
+  const hj = new TextEncoder().encode(JSON.stringify(header));
+  const pad = (8 - hj.length % 8) % 8;
+  const head = new Uint8Array(16 + hj.length + pad).fill(32);
+  head.set(new TextEncoder().encode("AI64LA1\n"));
+  new DataView(head.buffer).setUint32(8, hj.length, true);
+  new DataView(head.buffer).setUint32(12, 0, true);
+  head.set(hj, 16);
+  const parts = [head];
+  for (const tr of S.tracks) {
+    for (let c = 0; c < tr.chunks.length; c++) {
+      const a = await Spill.read(tr, c), len = c === tr.chunks.length - 1 ? tr.n - c * CHUNK : CHUNK;
+      const out = new Float64Array(len);
+      for (let k = 0; k < len; k++) out[k] = tr.time(a, c, k);
+      parts.push(out);
+    }
+  }
+  // Then each PRU's holes, from and to, in turn, then each channel's.
+  for (const h of [...S.holes, ...S.chHoles]) {
+    const out = new Float64Array(2 * h.n);
+    for (let k = 0; k < h.n; k++) { out[2 * k] = h.a[k]; out[2 * k + 1] = h.b[k]; }
+    parts.push(out);
+  }
+  download(new Blob(parts, { type: "application/octet-stream" }), "la-" + header.saved.replace(/[:.]/g, "-") + ".lacap");
+}
+
+async function openCapture(file) {
+  stop("an opened file");
+  const head = new DataView(await file.slice(0, 16).arrayBuffer());
+  const magic = new TextDecoder().decode(new Uint8Array(head.buffer, 0, 8));
+  if (magic !== "AI64LA1\n") { banner(file.name + " is not a capture saved by this page."); return; }
+  const len = head.getUint32(8, true), pad = (8 - len % 8) % 8;
+  const header = JSON.parse(new TextDecoder().decode(await file.slice(16, 16 + len).arrayBuffer()));
+  setMeta(header.meta);
+  await Spill.clear();
+  reset();
+  let off = 16 + len + pad;
+  for (const h of header.tracks) {
+    const tr = S.tracks[h.ch];
+    tr.init = h.init;
+    for (let i = 0; i < h.n; i += CHUNK) {
+      const k = Math.min(CHUNK, h.n - i);
+      const part = new Float64Array(await file.slice(off + i * 8, off + (i + k) * 8).arrayBuffer());
+      for (let j = 0; j < k; j++) tr.push(part[j]);
+      if (Spill.on && Spill.ram > S.limit) await Spill.spill();
+    }
+    off += h.n * 8;
+    S.held += h.n * 8;
+  }
+  const lists = [...S.holes, ...S.chHoles], counts = [...(header.holes || []), ...(header.chHoles || [])];
+  for (let i = 0; i < counts.length; i++) {
+    const n = counts[i], part = new Float64Array(await file.slice(off, off + n * 16).arrayBuffer());
+    for (let k = 0; k < n; k++) lists[i].push(part[2 * k], part[2 * k + 1]);
+    off += n * 16;
+  }
+  S.now = header.now; S.events = header.events; S.t0 = 0;
+  S.modeInfo = header.mode || null; S.recorded = header.mode ? new Set(header.mode.channels) : null;
+  updateModeStatus();
+  setState("opened " + file.name, "");
+  fitAll();
+}
+
+// ---- interaction ----
+
+function pointer(e) { const r = ov.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
+
+// A time for a marker at x: an edge's, if one of the row's is within a few pixels.
+function markerTime(x, y) {
+  const t = tOf(x), i = rowAt(y);
+  if (i >= 0 && S.rows[i].kind === "ch") {
+    const e = snapEdge(S.tracks[S.rows[i].ch], t);
+    if (e !== null) return e;
+  }
+  return t;
+}
+
+function nearMarker(x) {
+  for (let k = 0; k < 2; k++) if (S.markers[k] !== null && Math.abs(xOf(S.markers[k]) - x) <= 5) return k;
+  return -1;
+}
+
+ov.addEventListener("pointermove", e => {
+  const p = pointer(e);
+  S.hover = { x: p.x, y: p.y, row: rowAt(p.y) };
+  const d = S.drag;
+  if (d) {
+    if (Math.abs(p.x - d.x) > 3) d.moved = true;
+    if (d.mode === "pan" && d.moved) {
+      const dt = (p.x - d.x) * (d.b - d.a) / plotW();
+      setFollow(false); setView(d.a - dt, d.b - dt);
+    } else if (d.mode === "sel") {
+      S.sel = { a: d.t, b: tOf(Math.max(LABEL, p.x)) };
+      $("zsel").disabled = false;
+    } else if (d.mode === "marker") {
+      S.markers[d.k] = markerTime(p.x, p.y);
+    }
+  }
+  ov.className = d && d.mode === "pan" && d.moved ? "grab" : nearMarker(p.x) >= 0 || (d && d.mode === "marker") ? "ew" : "";
+  S.overlayDirty = true;
+});
+ov.addEventListener("pointerleave", () => { if (!S.drag) { S.hover = null; S.overlayDirty = true; } });
+ov.addEventListener("pointerdown", e => {
+  if (e.button === 2) return;
+  const p = pointer(e);
+  if (p.x < LABEL) return;
+  ov.setPointerCapture(e.pointerId);
+  const k = nearMarker(p.x);
+  if (k >= 0) S.drag = { mode: "marker", k, x: p.x };
+  else if (e.shiftKey) { S.drag = { mode: "sel", t: tOf(p.x), x: p.x }; S.sel = null; }
+  else S.drag = { mode: "pan", x: p.x, a: S.view.a, b: S.view.b, moved: false };
+});
+ov.addEventListener("pointerup", e => {
+  const d = S.drag, p = pointer(e);
+  S.drag = null;
+  if (d && d.mode === "pan" && !d.moved && p.x >= LABEL) S.markers[0] = markerTime(p.x, p.y);
+  if (d && d.mode === "sel" && S.sel && Math.abs(xOf(S.sel.b) - xOf(S.sel.a)) < 3) { S.sel = null; $("zsel").disabled = true; }
+  S.overlayDirty = true;
+});
+ov.addEventListener("contextmenu", e => {
+  e.preventDefault();
+  const p = pointer(e);
+  if (p.x >= LABEL) { S.markers[1] = markerTime(p.x, p.y); S.overlayDirty = true; }
+});
+ov.addEventListener("dblclick", e => { if (pointer(e).x >= LABEL) fitAll(); });
+ov.addEventListener("wheel", e => {
+  e.preventDefault();
+  const p = pointer(e);
+  if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+    const dx = e.shiftKey && !e.deltaX ? e.deltaY : e.deltaX, dt = dx * nsPerPx();
+    setFollow(false); setView(S.view.a + dt, S.view.b + dt);
+  } else {
+    const k = Math.exp(Math.max(-3, Math.min(3, e.deltaY * (e.deltaMode ? 0.05 : 0.0025))));
+    zoomAt(S.follow ? S.view.b : tOf(Math.max(LABEL, p.x)), k);
+  }
+}, { passive: false });
+
+function miniJump(e) {
+  const r = mini.getBoundingClientRect(), t = (e.clientX - r.left) / r.width * Math.max(1, dataEnd());
+  centerOn(t);
+}
+mini.addEventListener("pointerdown", e => { mini.setPointerCapture(e.pointerId); miniJump(e); mini.dragging = true; });
+mini.addEventListener("pointermove", e => { if (mini.dragging) miniJump(e); });
+mini.addEventListener("pointerup", () => { mini.dragging = false; });
+
+function zoomSel() {
+  if (!S.sel) return;
+  const a = Math.min(S.sel.a, S.sel.b), b = Math.max(S.sel.a, S.sel.b);
+  setFollow(false); setView(a, b); S.sel = null; $("zsel").disabled = true;
+}
+
+// The next or previous edge on the channel pointed at, to the middle of the view.
+function jumpEdge(dir) {
+  const h = S.hover;
+  const i = h ? h.row : -1, r = i >= 0 ? S.rows[i] : S.rows.find(r => r.kind === "ch");
+  if (!r || r.kind !== "ch") return;
+  const tr = S.tracks[r.ch], mid = (S.view.a + S.view.b) / 2;
+  let k = tr.upper(mid + nsPerPx() * (dir > 0 ? 1 : -1));
+  if (dir < 0) k = Math.max(0, tr.upper(mid - nsPerPx()) - 1);
+  if (k >= 0 && k < tr.n) centerOn(tr.at(k));
+}
+
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT" || e.target.tagName === "TEXTAREA") return;
+  const span = S.view.b - S.view.a, k = e.key;
+  if (k === "Escape") { if (S.sel) S.sel = null; else S.markers = [null, null]; $("zsel").disabled = !S.sel; $("help").style.display = "none"; }
+  else if (k === "f" || k === "F" || k === "End") setFollow(true);
+  else if (k === "Home") { setFollow(false); setView(0, span); }
+  else if (k === "ArrowLeft") { setFollow(false); setView(S.view.a - span * 0.15, S.view.b - span * 0.15); }
+  else if (k === "ArrowRight") { setFollow(false); setView(S.view.a + span * 0.15, S.view.b + span * 0.15); }
+  else if (k === "+" || k === "=" || k === "ArrowUp") zoomAt(S.follow ? S.view.b : (S.view.a + S.view.b) / 2, 1 / 1.5);
+  else if (k === "-" || k === "_" || k === "ArrowDown") zoomAt(S.follow ? S.view.b : (S.view.a + S.view.b) / 2, 1.5);
+  else if (k === "z" || k === "Z") zoomSel();
+  else if (k === "[") jumpEdge(-1);
+  else if (k === "]") jumpEdge(1);
+  else if ((k === "a" || k === "A" || k === "b" || k === "B") && S.hover && S.hover.x >= LABEL) S.markers[k.toLowerCase() === "a" ? 0 : 1] = markerTime(S.hover.x, S.hover.y);
+  else if (k === " ") { if (S.running) stop(); else clearAll().then(start); }
+  else if (k === "?") { const hp = $("help"); hp.style.display = hp.style.display === "block" ? "none" : "block"; }
+  else return;
+  e.preventDefault();
+  S.dirty = true; S.overlayDirty = true;
+});
+
+for (const id of ["dectab", "evtab"]) {
+  $(id).addEventListener("click", e => { const row = e.target.closest("tr.go"); if (row) centerOn(Number(row.dataset.t)); });
+}
+document.querySelectorAll(".tabs button").forEach(b => {
+  b.onclick = () => {
+    document.querySelectorAll(".tabs button").forEach(x => x.classList.toggle("sel", x === b));
+    document.querySelectorAll(".pane").forEach(p => p.classList.toggle("sel", p.id === "p-" + b.dataset.tab));
+    store("ai64-la-tab", b.dataset.tab);
+    if (b.dataset.tab === "chans") buildChanList();
+  };
+});
+$("run").onclick = () => { if (S.running) stop(); else clearAll().then(start); };
+$("follow").onclick = () => setFollow(!S.follow);
+$("zin").onclick = () => zoomAt(S.follow ? S.view.b : (S.view.a + S.view.b) / 2, 1 / 2);
+$("zout").onclick = () => zoomAt(S.follow ? S.view.b : (S.view.a + S.view.b) / 2, 2);
+$("fit").onclick = fitAll;
+$("zsel").onclick = zoomSel;
+$("vcd").onclick = () => { exportVcd().catch(e => banner("Export: " + e.message)); };
+$("save").onclick = () => { saveCapture().catch(e => banner("Save: " + e.message)); };
+$("open").onclick = () => $("file").click();
+$("file").onchange = e => { if (e.target.files[0]) openCapture(e.target.files[0]).catch(err => banner("Open: " + err.message)); };
+$("limit").onchange = e => { S.limit = Number(e.target.value); };
+$("adddec").onchange = e => { if (e.target.value) { addDecoder(e.target.value); } e.target.value = ""; };
+$("dsearch").oninput = () => updateDecoded();
+$("tzero").onchange = e => { S.tzero = e.target.value; S.dirty = true; S.overlayDirty = true; };
+$("spill").onchange = e => {
+  if (!e.target.checked) { Spill.on = false; return; }
+  if (!Spill.supported()) { e.target.checked = false; banner("This browser has no IndexedDB, so the capture cannot spill to disk."); return; }
+  Spill.enable().catch(err => { e.target.checked = false; banner("Spill to disk: " + err.message); });
+};
+$("modeapply").onclick = applyMode;
+$("caprate").onchange = e => { if (S.cap) { S.cap.hz = Number(e.target.value); drawCapture(); } };
+$("showall").onclick = () => { S.chan.hidden = []; saveChan(); buildChanList(); layout(); };
+$("showact").onclick = () => { S.chan.hidden = S.tracks.filter(t => !t.n).map(t => t.ch); saveChan(); buildChanList(); layout(); };
+$("resetch").onclick = () => { S.chan = { names: {}, colors: {}, hidden: [] }; saveChan(); buildChanList(); drawDecoderForms(); layout(); };
+$("theme").onclick = () => {
+  const cur = document.documentElement.dataset.theme;
+  const dark = cur ? cur === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+  document.documentElement.dataset.theme = dark ? "light" : "dark";
+  store("ai64-la-theme", document.documentElement.dataset.theme);
+  readColors(); S.dirty = true; S.overlayDirty = true; drawMini(true);
+};
+$("sidebtn").onclick = () => {
+  const on = $("main").classList.toggle("noside");
+  $("sidebtn").classList.toggle("on", !on);
+  store("ai64-la-side", !on);
+  setTimeout(layout, 0);
+};
+$("helpbtn").onclick = () => { const hp = $("help"); hp.style.display = hp.style.display === "block" ? "none" : "block"; };
+new ResizeObserver(() => layout()).observe(plot);
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { readColors(); S.dirty = true; S.overlayDirty = true; });
+
+// ---- the loop ----
+
+let lastSlow = 0;
+function frame(now) {
+  if (S.dirty || (S.follow && S.running)) { draw(); S.dirty = false; S.overlayDirty = true; }
+  if (S.overlayDirty) { drawOverlay(); S.overlayDirty = false; }
+  drawMini(false);
+  if (now - lastSlow > 250) {
+    lastSlow = now;
+    updateMeasure(); updateDecoded(); updateEvents();
+    const dt = (now - S.rxAt) / 1000;
+    if (dt >= 1) { S.rxRate = S.rx / dt; S.rx = 0; S.rxAt = now; }
+    let edges = 0;
+    S.tracks.forEach(t => { edges += t.n; });
+    const st = S.stats, lost = st ? st.lost : 0;
+    $("s-stream").innerHTML = S.running ? `<b>${fmtCount(S.rate)}</b> edges/s · ${fmtBytes(S.rxRate)}/s` +
+      (lost ? ` · <span style="color:var(--critical)" title="Blocks of samples lost: the board's reader fell behind, or PRU0 dropped a block while the SoC held DDR. Each is a hole, marked.">${fmtCount(lost)} blocks lost</span>` : "") : "";
+    $("s-mem").innerHTML = `${fmtTime(Math.max(0, dataEnd()))} held · ${fmtCount(edges)} changes · ${fmtBytes(Spill.ram)} of ${fmtBytes(S.limit)}` + (Spill.disk ? ` + ${fmtBytes(Spill.disk)} on disk` : "");
+    const m = S.markers;
+    $("s-markers").innerHTML = m[0] !== null && m[1] !== null ? `A→B <b>${fmtTime(Math.abs(m[1] - m[0]))}</b> · ${fmtHz(1e9 / Math.abs(m[1] - m[0]))}` : "";
+  }
+  requestAnimationFrame(frame);
+}
+
+// What this browser remembers.
+(function remembered() {
+  const ch = recall("ai64-la-channels");
+  if (ch && ch.names && ch.colors && Array.isArray(ch.hidden)) S.chan = ch;
+  const th = recall("ai64-la-theme");
+  if (th === "dark" || th === "light") document.documentElement.dataset.theme = th;
+  if (recall("ai64-la-side") === false) { $("main").classList.add("noside"); $("sidebtn").classList.remove("on"); }
+  const tab = recall("ai64-la-tab");
+  const b = document.querySelector(`.tabs button[data-tab="${tab}"]`);
+  if (b) setTimeout(() => b.click(), 0);
+})();
+
+// For the browser's console and tests: the capture, as it stands.
+window.la = S;
+window.laSpill = Spill;
+window.laUI = { get rowH() { return rowH; }, get W() { return W; }, get H() { return H; } };
+
+layout();
+start();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

@@ -58,12 +58,15 @@ static sigset_t g_lock_sigs;
 
 static const char *const node_name[AI64_FAB_NODES] = {
 	"linux", "r5f0_0", "r5f0_1", "r5f1_0", "r5f1_1", "c66x0",
-	"c66x1", "c7x", "g0rtu0", "g0rtu1",
+	"c66x1", "c7x", "g0rtu0", "g0rtu1", "g1rtu0", "g1rtu1",
 };
 
 /* Which nodes take which route action (ai64_fabric.h). */
 static int acts(uint32_t node, uint32_t action)
 {
+	if (node == AI64_FAB_G1RTU0 || node == AI64_FAB_G1RTU1) {
+		return 0;
+	}
 	if (node == AI64_FAB_G0RTU0 || node == AI64_FAB_G0RTU1) {
 		return 1;
 	}

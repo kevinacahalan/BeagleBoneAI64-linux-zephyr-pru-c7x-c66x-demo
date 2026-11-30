@@ -53,6 +53,12 @@ struct ai64_bulk {
  * clamp what they are asked for and report what they run.
  */
 #define AI64_PWM_PERIOD_MIN_NS 2000u
+/*
+ * The SoC's EHRPWM (P9.25) makes every edge in hardware, from its own
+ * counter, so it can go far faster: down to a few of its clock's cycles.
+ * That makes it the logic analyzer's fast test signal (pru/logic_analyzer/).
+ */
+#define AI64_PWM_HW_PERIOD_MIN_NS 16u
 #define AI64_PWM_PERIOD_MAX_NS 1000000000u
 #define AI64_PWM_EDGE_MIN_NS   400u
 #define AI64_PWM_DEAD_MIN_NS   8u
@@ -80,6 +86,7 @@ struct ai64_bulk {
  */
 #define AI64_PWM_STEP_FREQS        3u
 #define AI64_PWM_STEP_HZ           { 10000u, 15000u, 20000u }
+#define AI64_PWM_STEP_PERIOD_MIN_NS 50000u /* the fastest step's period */
 #define AI64_PWM_STEPS             5u
 #define AI64_PWM_STEP_PCT          { 10u, 25u, 50u, 75u, 90u }
 #define AI64_PWM_DEFAULT_STEPS_MS  5u

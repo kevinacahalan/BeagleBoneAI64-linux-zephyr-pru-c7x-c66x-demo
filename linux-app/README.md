@@ -8,10 +8,12 @@
 | `erpc [core] <rpmsg-dev> <fifo>` | `erpc_window.c` | an R5F core's window: eRPC calls to Zephyr on that core; R5F0_0's also writes the bulk buffer for `chunk` and `dma` |
 | `peer <label> <rpmsg-dev> <fifo>` | `rtu0_window.c` | the `rtu0` window: RPMsg text to and from ICSSG0 RTU0 |
 | `pwm [seconds\|once]` | `pwm.c` | the `pwm` window: what each of the four PWM generators runs, from its status record |
-| `sched [seconds\|once]` | `sched.c` | the `sched` window: ICSSG1's schedule, read from its registers |
+| `la [seconds\|once\|lines]`, `la mode`, `la capture`, `la measure`, `la rate`, `la quiet` | `la.c`; `la_src.c`, the setup and the ring's reader, which it shares with `la_ws.c` and `mcp.c`; and `la_rec.c`, recordings, triggers, and measurements, which it shares with `mcp.c` | the `la` window: ICSSG1's logic analyzer, every channel; its rate and channels; a VCD capture, plain or around a trigger's hit; measurements; how fast the reader keeps up; quieting ICSSG1 between firmware sets |
+| `mcp [port]` | `mcp.c`, with `la_rec.c` | the `mcp` window: the logic analyzer's MCP server, JSON-RPC over HTTP at `/mcp` on port 8065 |
+| `sched [seconds\|once]` | `sched.c` | the `sched` window, with `--icssg1 scheduler`: ICSSG1's schedule, read from its registers |
 | `fabric ...` | `fabric.c` | the `fabric` window, Linux's node on the fabric, and `fabric route` |
 | `pipe ...` | `pipe.c` | the `pipe` window, and `pipe start`, which trains the pipeline's layer |
-| `web [port]` | `web.c`, `web_page.S`, `web/index.html` | the `web` window: the live page, and its `/status.json` |
+| `web [port]` | `web.c`, `web_page.S`, `web/index.html`, `web/la.html`, `la_ws.c` | the `web` window: the live page, and its `/status.json`; the logic analyzer's viewer at `/la`, and its stream, the WebSocket `/la/stream` |
 | `cores` | `cores.c` | every demo core: label, remoteproc name, firmware, fabric node |
 | `pads` | `pads.c` | checks the pin mux of every demo pin |
 | `trace <core>` | `trace.c` | follows a core's remoteproc trace log through `/dev/mem` |

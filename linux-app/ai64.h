@@ -58,6 +58,8 @@ int write_all(int fd, const void *buf, size_t len);
 int read_sysfs(const char *path, char *buf, size_t len);
 /* A remoteproc attribute (firmware, state) of the core called rproc, or -1. */
 int rproc_attr(const char *rproc, const char *attr, char *val, size_t len);
+/* Writes a remoteproc attribute (state: start, stop); 0, or -1. */
+int rproc_write(const char *rproc, const char *attr, const char *val);
 /* Whether it runs; state, if not NULL, gets its state. */
 int rproc_running(const char *rproc, char *state, size_t len);
 /* "once" or a number of seconds, for the pwm and sched windows. */
@@ -83,6 +85,8 @@ int cores_main(int argc, char **argv);
 int dsp_main(int argc, char **argv);
 int erpc_main(int argc, char **argv);
 int fabric_main(int argc, char **argv);
+int la_main(int argc, char **argv);
+int mcp_main(int argc, char **argv);
 int linux_main(int argc, char **argv);
 int mma_main(int argc, char **argv);
 int pads_main(int argc, char **argv);
@@ -93,6 +97,9 @@ int sched_main(int argc, char **argv);
 int shutdown_main(int argc, char **argv);
 int trace_main(int argc, char **argv);
 int web_main(int argc, char **argv);
+
+/* The logic analyzer's WebSocket on ai64 web (la_ws.c): 1 if it took fd. */
+int la_ws_upgrade(int fd, const char *req);
 
 /* The linux window's command list (linux_window.c). */
 void print_help(void);
