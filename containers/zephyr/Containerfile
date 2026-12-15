@@ -39,7 +39,7 @@ RUN mkdir -p /opt/toolchains \
 	&& test -x zephyr-sdk-1.0.1/gnu/arm-zephyr-eabi/bin/arm-zephyr-eabi-gcc
 
 # West, then Zephyr's base requirements for the commit zephyr/west.yml pins.
-ARG ZEPHYR_REV=a915b2f12675b48b16d56653ea145dcd8f20cbbf
+ARG ZEPHYR_REV=1f784729c3a90db91e2f13d365f8a1b73e6a2e4f
 RUN python3 -m venv /opt/venv \
 	&& /opt/venv/bin/pip install --no-cache-dir west==1.5.0 \
 	&& wget -q -O /tmp/req.txt \

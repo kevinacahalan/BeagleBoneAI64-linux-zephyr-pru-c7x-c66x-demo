@@ -28,7 +28,7 @@ repos:
   # Keep TI checkouts under yocto/sources instead of the repo root.
   bitbake:
     path: yocto/sources/bitbake
-    commit: 51fd94a67fa17650a9ff623492005972bbc7d26f
+    commit: 6e260eb6ab1631607ea414d9ff8ede1155faa5d9
     # Host git 2.55 rejects `git branch --contains` when HEAD is
     # refs/heads/.invalid, which is how the Yocto git mirrors are packed.
     patches:
@@ -37,19 +37,19 @@ repos:
         path: patches/0001-git-fetcher-avoid-branch-contains.patch
   meta-yocto:
     path: yocto/sources/meta-yocto
-    commit: 7c25b11156553145fa6b241a2d4f65d94438f804
+    commit: e941c69844c28fc40c4f149251f7281207525abe
   meta-openembedded:
     path: yocto/sources/meta-openembedded
-    commit: 47d7dbdd10890bbd429bc0cccbe14435c37e5af1
+    commit: e720cf76b3437f106682805e21e9dfcd0558d6ea
   meta-ti:
     path: yocto/sources/meta-ti
-    commit: f14ecb71de5c05d717fe0cecd47fea69f26d5306
+    commit: a71aa47cd4226284bf187e1239cb205624245ac8
   meta-arm:
     path: yocto/sources/meta-arm
     commit: 673e8d7c5dcd14de58092eb73e6ecc5eee5c1735
   oe-core:
     path: yocto/sources/oe-core
-    commit: 0f03c732a0a2d0506b41b1abe60b3f368b2300dc
+    commit: 1dc4b90903b014a610c753ce0cc65b343a17796b
 
   meta-ai64:
     path: yocto/layers/meta-ai64
@@ -59,14 +59,13 @@ local_conf_header:
     DISTRO = "poky"
     MACHINE = "beaglebone-ai64"
     # meta-beagle defaults this machine to the BeagleBoard.org 6.12 kernel
-    # (bb_org-6_12). Use TI's own 6.18 staging kernel and U-Boot 2026.01
-    # instead. It has the PRU virtio kick and the shutdown handshake, so the
-    # image needs neither of the patched modules the 6.18 Debian image does.
-    TI_PREFERRED_BSP = "ti-6_18"
-    # git.ti.com does not always answer. TI mirrors these trees on GitHub,
-    # and the pinned SRCREVs are there too. The PRU Software Support Package
-    # has no mirror, so ai64-pru-fw still fetches it from git.ti.com.
-    KERNEL_GIT_URI = "git://github.com/TexasInstruments/ti-linux-kernel.git"
+    # (bb_org-6_12). Use TI's latest 7.3 staging kernel and U-Boot 2027.01
+    # instead.
+    TI_PREFERRED_BSP = "ti-7_3"
+    # git.ti.com does not always answer. TI mirrors U-Boot, firmware, and
+    # secdev on GitHub at the pinned SRCREVs; ti-linux-7.3.y on GitHub lags
+    # git.ti.com, so linux-ti-staging (and ai64-pru-fw's PSSP) fetch from
+    # git.ti.com.
     UBOOT_GIT_URI = "git://github.com/TexasInstruments/ti-u-boot.git"
     TI_LINUX_FW_GIT_URI = "git://github.com/TexasInstruments/ti-linux-firmware.git"
     GIT_URI:pn-ti-k3-secdev-native = "git://github.com/TexasInstruments/core-secdev-k3.git"

@@ -1,6 +1,6 @@
 # Debian device-tree overlays. The Linux app itself is linux-app/.
 #
-# Preprocess the way BeagleBoard-DeviceTrees v6.18.x does, so
+# Preprocess the way BeagleBoard-DeviceTrees v7.3.x does, so
 # #include "ti/k3-pinctrl.h" resolves from that tree. For arm64 their Makefile
 # sets src to src/arm64, and -I$(src) is what finds ti/k3-pinctrl.h.
 # BBDT is a checkout of that tree. build.sh and the Yocto recipe fetch it.

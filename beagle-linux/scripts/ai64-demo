@@ -186,13 +186,11 @@ rproc_by_name() {
 	return 1
 }
 
-# The stock BeagleBoard 6.18 (arm64-k3) R5F driver powers a stopped core
+# The stock BeagleBoard (arm64-k3) R5F driver powers a stopped core
 # off, and on J721E that leaves the core stuck until a power cycle.
 # install-beagle.sh puts a patched module in /lib/modules/<kernel>/updates.
-# It is out of tree, so the kernel marks it with taint flag O. TI's
-# kernels (the Yocto image's TI 6.18) stop the core with a shutdown
-# handshake the Zephyr app answers, and the Yocto image patches the
-# power-off out of the driver itself.
+# It is out of tree, so the kernel marks it with taint flag O. The Yocto
+# image patches the power-off out of the driver itself.
 r5_restartable() {
 	grep -q O /sys/module/ti_k3_r5_remoteproc/taint 2>/dev/null && return 0
 	[[ $(uname -r) != *-k3-* ]]
@@ -269,15 +267,16 @@ load_fw() {
 }
 
 # The DSP driver stops a C71x core by powering its module off, and the
-# device manager only allows that once the core is idle. TI's kernel first
-# sends RP_MBOX_SHUTDOWN, which the hello images answer by going idle; the
-# BeagleBoard 6.18 (arm64-k3) kernel does not, so ai64 shutdown sends it
-# there. TI's kernel must not
-# get a core that is already idle: its own request would go unanswered and
-# the stop would time out. A C7x that does not take the request (an older
-# image) cannot be stopped, and keeps running until a reboot.
+# device manager only allows that once the core is idle. Kernels with TI's
+# shutdown handshake (notify_shutdown_rproc in ti_k3_common) send
+# RP_MBOX_SHUTDOWN themselves; kernels without it (BeagleBoard arm64-k3
+# and TI 7.3 before the handshake is forward-ported) do not, so ai64
+# shutdown sends it there. A kernel that does send it must not get a core
+# that is already idle: its own request would go unanswered and the stop
+# would time out. A C7x that does not take the request (an older image)
+# cannot be stopped, and keeps running until a reboot.
 kernel_sends_shutdown() {
-	[[ $(uname -r) != *-k3-* ]]
+	grep -q 'notify_shutdown_rproc' /proc/kallsyms
 }
 
 restart_dsps() {

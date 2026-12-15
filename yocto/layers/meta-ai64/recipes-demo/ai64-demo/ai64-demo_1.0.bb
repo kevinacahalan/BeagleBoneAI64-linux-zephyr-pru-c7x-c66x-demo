@@ -27,7 +27,7 @@ SRC_URI = " \
     git://github.com/beagleboard/BeagleBoard-DeviceTrees.git;protocol=https;nobranch=1;destsuffix=src/third_party/BeagleBoard-DeviceTrees;name=bbdt \
 "
 SRCREV_erpc = "e8d5684a920e023a49cec875c04ad05ddc8521e6"
-SRCREV_bbdt = "550f7711a4696d5f5e92505289379b754e871313"
+SRCREV_bbdt = "b3112bc61c36445b7aea1f128b3b8e735f45fbb0"
 SRCREV_FORMAT = "erpc_bbdt"
 
 S = "${UNPACKDIR}/src"

@@ -1,0 +1,138 @@
+From: Kevin Cahalan <kevinacahalan@gmail.com>
+Subject: [PATCH] remoteproc: pru: add virtio kick and optional vring interrupt
+
+Upstream Linux 7.3 (and ti-linux-7.3.y) pru_rproc has no virtio .kick
+method or vring interrupt handler, so RPMsg firmware on an ICSSG core
+fails to start with ".kick method not defined".
+
+Add pru_rproc_kick() and the vring interrupt handler, requesting the
+"vring" interrupt only when the loaded firmware declares a virtio device
+(so trace-only ICSSG cores without a vring IRQ in the device tree still
+start). The 7.3 Debian image uses the same change in
+beagle-linux/kernel/pru_rproc.
+
+Upstream-Status: Inappropriate [board-specific workaround]
+---
+diff --git a/drivers/remoteproc/pru_rproc.c b/drivers/remoteproc/pru_rproc.c
+--- a/drivers/remoteproc/pru_rproc.c
++++ b/drivers/remoteproc/pru_rproc.c
+@@ -18,6 +18,7 @@
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/of_irq.h>
++#include <linux/interrupt.h>
+ #include <linux/platform_device.h>
+ #include <linux/remoteproc/pruss.h>
+ #include <linux/pruss_driver.h>
+@@ -123,6 +124,7 @@ struct pru_rproc {
+ 	struct mutex lock;
+ 	const char *fw_name;
+ 	unsigned int *mapped_irq;
++	int irq_vring;
+ 	struct pru_irq_rsc *pru_interrupt_map;
+ 	size_t pru_interrupt_map_sz;
+ 	spinlock_t rmw_lock;
+@@ -503,6 +505,61 @@ static void pru_dispose_irq_mapping(struct pru_rproc *pru)
+ 	pru->mapped_irq = NULL;
+ }
+ 
++/*
++ * pru_rproc_vring_interrupt() - interrupt handler for processing vrings
++ *
++ * One PRU system event signals both virtqueues. The resource table's
++ * notify ids for the two vrings are 0 and 1.
++ */
++static irqreturn_t pru_rproc_vring_interrupt(int irq, void *data)
++{
++	struct pru_rproc *pru = data;
++
++	rproc_vq_interrupt(pru->rproc, 0);
++	rproc_vq_interrupt(pru->rproc, 1);
++
++	return IRQ_HANDLED;
++}
++
++/* Raise the PRU system event described by the first firmware intc map entry. */
++static void pru_rproc_kick(struct rproc *rproc, int vq_id)
++{
++	struct pru_rproc *pru = rproc->priv;
++	int ret;
++
++	if (!pru->mapped_irq || !pru->evt_count)
++		return;
++
++	ret = irq_set_irqchip_state(pru->mapped_irq[0], IRQCHIP_STATE_PENDING,
++				    true);
++	if (ret < 0)
++		dev_err(&rproc->dev, "PRU kick failed: %d\n", ret);
++}
++
++static int pru_vring_interrupt_setup(struct rproc *rproc)
++{
++	struct pru_rproc *pru = rproc->priv;
++	struct platform_device *pdev = to_platform_device(pru->dev);
++	int ret;
++
++	pru->irq_vring = platform_get_irq_byname(pdev, "vring");
++	if (pru->irq_vring < 0) {
++		if (pru->irq_vring != -EPROBE_DEFER)
++			dev_err(&rproc->dev, "unable to get vring interrupt: %d\n",
++				pru->irq_vring);
++		return pru->irq_vring;
++	}
++
++	ret = request_threaded_irq(pru->irq_vring, NULL, pru_rproc_vring_interrupt,
++				   IRQF_ONESHOT, dev_name(&rproc->dev), pru);
++	if (ret) {
++		dev_err(&rproc->dev, "failed to register vring irq: %d\n", ret);
++		return ret;
++	}
++
++	return 0;
++}
++
+ /*
+  * Parse the custom PRU interrupt map resource and configure the INTC
+  * appropriately.
+@@ -615,10 +672,21 @@ static int pru_rproc_start(struct rproc *rproc)
+ 	if (ret)
+ 		return ret;
+ 
++	/* No vdev in the resource table means no RPMsg, so no vring IRQ. */
++	if (!list_empty(&rproc->rvdevs)) {
++		ret = pru_vring_interrupt_setup(rproc);
++		if (ret)
++			goto fail;
++	}
++
+ 	val = CTRL_CTRL_EN | ((rproc->bootaddr >> 2) << 16);
+ 	pru_control_write_reg(pru, PRU_CTRL_CTRL, val);
+ 
+ 	return 0;
++
++fail:
++	pru_dispose_irq_mapping(pru);
++	return ret;
+ }
+ 
+ static int pru_rproc_stop(struct rproc *rproc)
+@@ -634,6 +702,11 @@ static int pru_rproc_stop(struct rproc *rproc)
+ 	val &= ~CTRL_CTRL_EN;
+ 	pru_control_write_reg(pru, PRU_CTRL_CTRL, val);
+ 
++	if (pru->irq_vring > 0) {
++		free_irq(pru->irq_vring, pru);
++		pru->irq_vring = 0;
++	}
++
+ 	/* dispose irq mapping - new firmware can provide new mapping */
+ 	pru_dispose_irq_mapping(pru);
+ 
+@@ -753,6 +826,7 @@ static void *pru_rproc_da_to_va(struct rproc *rproc, u64 da, size_t len, bool *is
+ static struct rproc_ops pru_rproc_ops = {
+ 	.start		= pru_rproc_start,
+ 	.stop		= pru_rproc_stop,
++	.kick		= pru_rproc_kick,
+ 	.da_to_va	= pru_rproc_da_to_va,
+ };
+ 

@@ -16,7 +16,7 @@ PSSP_REV=28107daa1d184059f67676ba49d0fcaebb0f6a96
 ERPC=$ROOT/third_party/erpc
 ERPC_REV=1.14.0
 BBDT=$ROOT/third_party/BeagleBoard-DeviceTrees
-BBDT_REV=550f7711a4696d5f5e92505289379b754e871313
+BBDT_REV=b3112bc61c36445b7aea1f128b3b8e735f45fbb0
 
 IMAGE_LINUX=ai64-linux-userspace
 IMAGE_PRU=ai64-pru-cgt
@@ -74,11 +74,27 @@ engine_build() {
 # you. Without this, docker leaves root-owned files, and rootless podman
 # leaves files owned by a subordinate uid that you cannot delete.
 engine_run() {
+	local extra=() dir common mode
+	# When $ROOT or a nested checkout is a git worktree, its .git file points
+	# to the main repo's .git dir; mount those common dirs at the same paths
+	# so git and west work inside the container without replacing worktrees.
+	for dir in "$ROOT" "$ROOT/zephyr/upstream" "$ERPC" "$BBDT" "$PSSP"; do
+		if [[ -f $dir/.git ]]; then
+			common=$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
+			if [[ -n $common && -d $common ]]; then
+				mode=ro
+				if [[ $dir == "$ROOT/zephyr/upstream" ]]; then
+					mode=rw
+				fi
+				extra+=(-v "$common:$common:$mode")
+			fi
+		fi
+	done
 	if [[ $AI64_CONTAINER_ENGINE == podman ]]; then
 		podman run --rm --security-opt label=disable \
-			--userns=keep-id --user "$(id -u):$(id -g)" -e HOME=/tmp "$@"
+			--userns=keep-id --user "$(id -u):$(id -g)" -e HOME=/tmp "${extra[@]}" "$@"
 	else
-		docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp "$@"
+		docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp "${extra[@]}" "$@"
 	fi
 }
 
@@ -100,14 +116,24 @@ fetch_erpc() {
 	if [[ -f $ERPC/zephyr/module.yml ]] && at_rev "$ERPC" "$ERPC_REV"; then
 		return
 	fi
+	if [[ -f $ERPC/.git ]]; then
+		git -C "$ERPC" fetch --depth 1 https://github.com/EmbeddedRPC/erpc.git "$ERPC_REV"
+		git -C "$ERPC" reset --hard FETCH_HEAD
+		return
+	fi
 	rm -rf "$ERPC"
 	git clone --depth 1 --branch "$ERPC_REV" https://github.com/EmbeddedRPC/erpc.git "$ERPC"
 }
 
-# BeagleBoard-DeviceTrees v6.18.x provides ti/k3-pinctrl.h. The overlay
+# BeagleBoard-DeviceTrees v7.3.x provides ti/k3-pinctrl.h. The overlay
 # Makefile includes that header. This repository does not vendor a copy.
 fetch_bbdt() {
 	if [[ -f $BBDT/src/arm64/ti/k3-pinctrl.h ]] && at_rev "$BBDT" "$BBDT_REV"; then
+		return
+	fi
+	if [[ -f $BBDT/.git ]]; then
+		git -C "$BBDT" fetch --depth 1 https://github.com/beagleboard/BeagleBoard-DeviceTrees.git "$BBDT_REV"
+		git -C "$BBDT" reset --hard FETCH_HEAD
 		return
 	fi
 	rm -rf "$BBDT"
@@ -119,6 +145,21 @@ fetch_bbdt() {
 fetch_pssp() {
 	if [[ -f $PSSP/include/j721e/pru_intc.h ]] && at_rev "$PSSP" "$PSSP_REV"; then
 		return
+	fi
+	if [[ -f $PSSP/.git ]]; then
+		local try
+		for try in 1 2 3; do
+			if timeout 300 git -C "$PSSP" fetch --depth 1 https://git.ti.com/git/pru-software-support-package/pru-software-support-package.git "$PSSP_REV"; then
+				git -C "$PSSP" reset --hard FETCH_HEAD
+				return
+			fi
+			if [[ $try -eq 3 ]]; then
+				echo "Could not fetch the PRU Software Support Package from git.ti.com, three tries." >&2
+				exit 1
+			fi
+			echo "git.ti.com did not answer (try $try of 3), trying again" >&2
+			sleep 5
+		done
 	fi
 	# git.ti.com often fails a first request and answers the next one.
 	local try
