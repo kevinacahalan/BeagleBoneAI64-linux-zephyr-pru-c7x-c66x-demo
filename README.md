@@ -2,7 +2,7 @@
 
 The BeagleBone AI-64's TI TDA4VM (J721E) packs **23 cores of seven kinds**: two Cortex-A72s, six Cortex-R5Fs, two C66x DSPs, a C7x DSP with a Matrix Multiply Accelerator (MMA), and twelve PRU/RTU/Tx_PRU cores across two ICSSGs. Most projects only use the A72s because booting, connecting, and cleanly restarting the rest is scattered across TI documents, kernel drivers, and forum threads.
 
-This repository brings up **19 coprocessors alongside Linux 6.18** on the two A72s (BeagleBoard Debian or a custom Yocto image)—all four main-domain R5Fs, all three DSPs, and all twelve ICSSG cores. **16 run by default**, and all **19** run with `ai64-demo --icssg1 scheduler` (the two MCU-domain R5Fs stay on TI's device manager firmware). Each piece is small, self-contained, and documented next to its code:
+This repository brings up **19 coprocessors alongside Linux 7.3** on the two A72s (BeagleBoard Debian or a custom Yocto image)—all four main-domain R5Fs, all three DSPs, and all twelve ICSSG cores. **16 run by default**, and all **19** run with `ai64-demo --icssg1 scheduler` (the two MCU-domain R5Fs stay on TI's device manager firmware). Each piece is small, self-contained, and documented next to its code:
 
 - **Repeatable boot and restart from Linux** — start and stop every core cleanly via `remoteproc` as many times as you want, with no power cycle required.
 - **Direct cross-core messaging** — RPMsg and eRPC from Linux, Zephyr `ipc_service` between R5Fs, and **the fabric**: shared-memory inboxes, mailbox doorbells, and 200 MHz GTC timestamps linking any core directly to any other (12 nodes, 132 paths, no Linux in the loop).
@@ -18,7 +18,7 @@ This repository brings up **19 coprocessors alongside Linux 6.18** on the two A7
 
 | Cores | Role in this demo | Details |
 | --- | --- | --- |
-| **2x Cortex-A72** (Linux 6.18) | `ai64` & `ai64-demo`: boots/restarts all cores, interactive CLI, live web dashboard | [`linux-app/`](linux-app/README.md) |
+| **2x Cortex-A72** (Linux 7.3) | `ai64` & `ai64-demo`: boots/restarts all cores, interactive CLI, live web dashboard | [`linux-app/`](linux-app/README.md) |
 | **4x Main Cortex-R5F** (Zephyr) | One sysbuild app, four images: `R5F0_0` (SPI7 + UDMA), `R5F0_1` (EHRPWM4 on `P9.25`), `R5F1_0` (1 kHz square wave on `P8.18`), `R5F1_1` (IPC monitor) | [`zephyr/r5/`](zephyr/r5/README.md) |
 | **ICSSG0** (2 PRU, 2 RTU, 2 Tx_PRU) | PWM three ways: complementary pairs with 1 µs dead band in software and from the ICSSG PWM module, and an eCAP0 APWM copy; plus the pipeline's 2 MHz `P8.31` sampler | [`pru/`](pru/README.md) |
 | **ICSSG1** (default: PRU0 + 2 RTUs) | Side tool: 10-channel logic analyzer on `PRU0`; `RTU0`/`RTU1` are fabric nodes (`PRU1` & `Tx_PRU0`/`1` stay stopped/free) | [`pru/logic_analyzer/`](pru/logic_analyzer/README.md) |
@@ -69,7 +69,7 @@ cd BeagleBoneAI64-linux-zephyr-pru-c7x-c66x-demo
 
 ### 1. Flash Debian and log in
 
-Download [BeagleBone AI-64 Debian 13.7 IoT, v6.18 k3](https://www.beagleboard.org/distros/bbai64-debian-13-7-2026-10-09-iot-v6-18-x-k3) (`bbai64-debian-13.7-iot-v6.18-k3-arm64-2026-10-09-10gb.img.xz`). Fresh images have no default login—use **BeagleBoard Imager** (recommended) to flash the card and set your username, password, and SSH public key. Below, use your own user name wherever this says `debian`, and if the board's hostname is not `bbai64`, its address wherever this says `bbai64.local`.
+Download [BeagleBone AI-64 Debian 13.8 IoT, v7.3 k3](https://www.beagleboard.org/distros/bbai64-debian-13-8-2026-11-24-iot-v7-3-x-k3) (`bbai64-debian-13.8-iot-v7.3-k3-arm64-2026-11-24-10gb.img.xz`). Fresh images have no default login—use **BeagleBoard Imager** (recommended) to flash the card and set your username, password, and SSH public key. Below, use your own user name wherever this says `debian`, and if the board's hostname is not `bbai64`, its address wherever this says `bbai64.local`.
 
 <details>
 <summary>Flashing manually with <code>dd</code> and <code>sysconf.txt</code></summary>
@@ -191,11 +191,11 @@ Three design choices tie the system together:
 | [`dsp/README.md`](dsp/README.md) | C66x & C7x firmware: trace buffers, FIR jobs, C7x MMU/caches, MMA int8 accelerator, safe C7x shutdown |
 | [`docs/fabric.md`](docs/fabric.md) | Direct 12-node shared-memory fabric, protocol, and measured one-way GTC latencies |
 | [`docs/pipeline.md`](docs/pipeline.md) | `P8.31` -> `P9.25` 5-core-type pipeline: overlapping windows, UDMA, FFT, MMA classification, training |
-| [`docs/kernels.md`](docs/kernels.md) | BeagleBoard 6.18 vs TI 6.18 kernels, why Debian needs two patched modules, and `ai64_la` |
+| [`docs/kernels.md`](docs/kernels.md) | BeagleBoard 7.3 vs TI 7.3 kernels, why Debian needs two patched modules, and `ai64_la` |
 | [`docs/probing.md`](docs/probing.md) | All 5 Saleae hardware captures, dead-band math, and Zephyr timing bug fixes |
 | [`docs/sample-output.md`](docs/sample-output.md) | Full passing multi-window terminal transcript and `ai64 trace` output |
 | [`docs/troubleshooting.md`](docs/troubleshooting.md) | Common setup, kernel module, overlay, runtime, and build issues |
-| [`yocto/README.md`](yocto/README.md) | Building, flashing, and customizing the `meta-ai64` Poky Linux 6.18 image |
+| [`yocto/README.md`](yocto/README.md) | Building, flashing, and customizing the `meta-ai64` Poky Linux 7.3 image |
 | [`tests/README.md`](tests/README.md) | Automated board tests (`check`, `soak`, `routes`, `stress`) and hardware test bench |
 | [`linux-app/README.md`](linux-app/README.md) | `ai64` subcommand and source file map |
 | [`MEMORY.md`](MEMORY.md) · [`PINMUX.md`](PINMUX.md) · [`LAYOUT.md`](LAYOUT.md) | Shared-memory address & cache map, complete header pinmux table, and repository directory map |
@@ -293,7 +293,7 @@ See [`tests/README.md`](tests/README.md) for what each test checks and for the o
 
 ## Yocto image
 
-`yocto/` provides a `kas` configuration and the `meta-ai64` layer to build a self-contained Poky image on TI's Linux 6.18 (`linux-ti-staging`) with `ai64`, `ai64-demo`, all 21 firmware images, `ai64_la`, and the overlay pre-installed (no `build.sh` needed; ~3 h / ~150 GB on first build):
+`yocto/` provides a `kas` configuration and the `meta-ai64` layer to build a self-contained Poky image on TI's Linux 7.3 (`linux-ti-staging`) with `ai64`, `ai64-demo`, all 21 firmware images, `ai64_la`, and the overlay pre-installed (no `build.sh` needed; ~3 h / ~150 GB on first build):
 
 ```bash
 wget -O kas-container https://raw.githubusercontent.com/siemens/kas/5.5/kas-container
@@ -301,7 +301,7 @@ chmod +x kas-container
 KAS_BUILD_DIR=yocto/build ./kas-container build yocto/kas/ai64-poky.yml
 ```
 
-Flash `yocto/build/deploy-ti/images/beaglebone-ai64/ai64-demo-image-beaglebone-ai64.rootfs-<timestamp>.wic.xz`, log in as `root` (no password), and run `ai64-demo --tmux`. See **[`yocto/README.md`](yocto/README.md)** for flashing commands, kernel patches, and mirror notes, and **[`docs/kernels.md`](docs/kernels.md)** for how Debian's 6.18 and TI's 6.18 differ.
+Flash `yocto/build/deploy-ti/images/beaglebone-ai64/ai64-demo-image-beaglebone-ai64.rootfs-<timestamp>.wic.xz`, log in as `root` (no password), and run `ai64-demo --tmux`. See **[`yocto/README.md`](yocto/README.md)** for flashing commands, kernel patches, and mirror notes, and **[`docs/kernels.md`](docs/kernels.md)** for how Debian's 7.3 and TI's 7.3 compare.
 
 ---
 

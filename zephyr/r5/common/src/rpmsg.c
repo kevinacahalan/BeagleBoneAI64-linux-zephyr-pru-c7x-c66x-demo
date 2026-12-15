@@ -78,9 +78,10 @@ static K_SEM_DEFINE(mb_sem, 0, 1);
 #define MBOX_MSGSTATUS(m) (MBOX_BASE + 0xc0u + 4u * (m))
 
 /*
- * TI's 6.18 kernel (the Yocto image) stops an R5F by sending RP_MBOX_SHUTDOWN
- * and waiting for the ACK and for the core to sit in WFI. The BeagleBoard
- * 6.18 Debian kernel sends nothing and just halts the core.
+ * Kernels with TI's shutdown handshake stop an R5F by sending
+ * RP_MBOX_SHUTDOWN and waiting for the ACK and for the core to sit in WFI.
+ * Kernels without it (BeagleBoard 7.3 and TI 7.3) rely on ai64 shutdown to
+ * send the same message before stopping the core.
  */
 #define RP_MBOX_SHUTDOWN     0xFFFFFF14u
 #define RP_MBOX_SHUTDOWN_ACK 0xFFFFFF15u

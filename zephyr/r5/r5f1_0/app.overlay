@@ -43,7 +43,7 @@
 };
 
 /* The board puts the mailbox on VIM 256, which nothing routes to. */
-&mbox2 {
+&main_mbox2 {
 	interrupts = <0 228 IRQ_TYPE_LEVEL IRQ_DEFAULT_PRIORITY>;
 };
 
@@ -85,7 +85,7 @@
 
 #define AI64_GPIO2_SEL (1 << 4)
 
-&pinctrl {
+&main_pinctrl {
 	ai64_blink_p8_18: ai64-blink-p8-18 {
 		/* P8.18 AJ23 GPIO0_4, here GPIO2_4, mode 7 */
 		pinmux = <K3_PINMUX(0x0010, PIN_OUTPUT | AI64_GPIO2_SEL, MUX_MODE_7)>;

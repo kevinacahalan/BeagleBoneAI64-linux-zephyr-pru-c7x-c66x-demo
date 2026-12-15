@@ -44,7 +44,7 @@ This matches half-bridge gate-drive timing so high-side and low-side switches ne
 - **Slice 0 (software PRU polling IEP0):** A high 12,476–12,524 ns, dead band 988–1,020 ns (tens of ns of polling jitter).
 - **Slice 1 (ICSSG hardware PWM module):** A high 12,496–12,500 ns, dead band 1,000–1,004 ns (within one 4 ns sample).
 
-> **Zephyr EHRPWM4 fix:** An earlier capture showed `P9.25`'s period was 8 ns (one 125 MHz tick) too long on every step (`50,008 ns` at 20 kHz) because Zephyr's EHRPWM driver wrote the raw count to `TBPRD` even though count-up mode has period `TBPRD + 1`. Patch `0004` in `zephyr/patches/` fixes this; `P9.25` now matches the ICSSG0 generators within 0.04 ns across all three frequencies.
+> **Zephyr EHRPWM4 fix:** An earlier capture showed `P9.25`'s period was 8 ns (one 125 MHz tick) too long on every step (`50,008 ns` at 20 kHz) because Zephyr's EHRPWM driver wrote the raw count to `TBPRD` even though count-up mode has period `TBPRD + 1`. Patch `0003` in `zephyr/patches/` fixes this; `P9.25` now matches the ICSSG0 generators within 0.04 ns across all three frequencies.
 
 ## The 5-core-type pipeline (`P8.31` to `P9.25`)
 
@@ -68,4 +68,4 @@ SPI7 transmits `hello` once at boot and whatever text you pass to `spi` afterwar
 
 `P8.18` toggles every 500 µs from a periodic Zephyr `k_timer`, reflecting the R5F kernel's interrupt latency: 99.83% of half-periods fall within 2.5 µs of 500 µs, with occasional outliers up to ~20 µs when another interrupt delays the timer ISR. `R5F1_0` measures the same jitter itself on the GTC and reports it in `status`.
 
-> **Zephyr DMTimer fix:** Before `zephyr/patches/` (`0002`, `0003`) fixed Zephyr's TI DMTimer system timer, 1 in 17 half-periods was a full tick (~94 µs) short because the driver scheduled each timeout relative to the ISR run time instead of the tick boundary, causing small delays to accumulate until the kernel jumped two ticks at once.
+> **Zephyr DMTimer fix:** Before `zephyr/patches/` (`0001`, `0002`) fixed Zephyr's TI DMTimer system timer, 1 in 17 half-periods was a full tick (~94 µs) short because the driver scheduled each timeout relative to the ISR run time instead of the tick boundary, causing small delays to accumulate until the kernel jumped two ticks at once.

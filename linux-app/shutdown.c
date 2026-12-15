@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * ai64 shutdown <core>
- *   Sends a core the RP_MBOX_SHUTDOWN message TI's kernel sends before it
- *   stops a core, on the mailbox FIFO Linux sends it messages on (ti,mbox-tx
- *   in the Linux device tree), and waits until the core has taken it. The
- *   BeagleBoard 6.18 kernel does not send it. That kernel cannot stop a C7x
+ *   Sends a core the RP_MBOX_SHUTDOWN message on the mailbox FIFO Linux
+ *   sends it messages on (ti,mbox-tx in the Linux device tree), and waits
+ *   until the core has taken it. Kernels without TI's shutdown handshake
+ *   (BeagleBoard 7.3 and TI 7.3) do not send it; they cannot stop a C7x
  *   that is not idle, and stopping an R5F that is busy on the bus can hang
  *   the SoC.
  */

@@ -22,6 +22,11 @@
 #define AI64_PIN_OFF 0x200000
 
 / {
+	chosen {
+		zephyr,console = &main_uart2;
+		zephyr,shell-uart = &main_uart2;
+	};
+
 	ai64_bulk: memory@a2fef000 {
 		compatible = "zephyr,memory-region", "mmio-sram";
 		reg = <0xa2fef000 0x10000>;
@@ -50,7 +55,7 @@
 	};
 };
 
-&pinctrl {
+&main_pinctrl {
 	ai64_spi7_clk: ai64-spi7-clk {
 		/* P9.31a U3 EXT_REFCLK1.SPI7_CLK, mode 6 */
 		pinmux = <K3_PINMUX(0x0234, PIN_OUTPUT, MUX_MODE_6)>;
@@ -119,7 +124,7 @@
 };
 
 /* The board puts the mailbox on VIM 256, which nothing routes to. */
-&mbox1 {
+&main_mbox1 {
 	interrupts = <0 228 IRQ_TYPE_LEVEL IRQ_DEFAULT_PRIORITY>;
 };
 

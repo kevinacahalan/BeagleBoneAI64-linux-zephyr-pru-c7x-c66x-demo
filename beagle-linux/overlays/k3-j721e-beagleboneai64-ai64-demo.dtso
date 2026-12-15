@@ -167,7 +167,7 @@
 
 /*
  * RTU0's RPMsg: system event 20 (RTU0 to Linux) through channel 4 to host
- * interrupt 4, which reaches the A72. The 6.18 J721E tree has no vring
+ * interrupt 4, which reaches the A72. The 7.3 J721E tree has no vring
  * interrupt for any ICSSG core, and pru_rproc needs one for a core with RPMsg.
  */
 &rtu0_0 {

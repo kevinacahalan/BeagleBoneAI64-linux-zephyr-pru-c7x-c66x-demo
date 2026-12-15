@@ -11,9 +11,10 @@
  *	Puranjay Mohan <p-mohan@ti.com>
  *	Md Danish Anwar <danishanwar@ti.com>
  *
- * Based on Linux 6.18.52-arm64-k3-r56. That pru_rproc has no virtio kick,
- * so RPMsg firmware fails with ".kick method not defined". The kick and
- * vring IRQ handler below are the missing pieces from the earlier TI driver.
+ * Based on Linux v7.3 drivers/remoteproc/pru_rproc.c. That pru_rproc has
+ * no virtio kick, so RPMsg firmware fails with ".kick method not defined".
+ * The kick and vring IRQ handler below are the missing pieces from the
+ * earlier TI driver.
  *
  * BeagleBone AI-64: only cores whose firmware has a vdev (the two RTU0s in
  * this demo) request the "vring" interrupt. The other ICSSG cores run
@@ -1087,11 +1088,9 @@ static int pru_rproc_probe(struct platform_device *pdev)
 	if (!data)
 		return -ENODEV;
 
-	ret = of_property_read_string(np, "firmware-name", &fw_name);
-	if (ret) {
-		dev_err(dev, "unable to retrieve firmware-name %d\n", ret);
-		return ret;
-	}
+	ret = rproc_of_parse_firmware(dev, 0, &fw_name);
+	if (ret)
+		return dev_err_probe(dev, ret, "unable to retrieve firmware-name\n");
 
 	rproc = devm_rproc_alloc(dev, pdev->name, &pru_rproc_ops, fw_name,
 				 sizeof(*pru));
@@ -1164,14 +1163,6 @@ static int pru_rproc_probe(struct platform_device *pdev)
 	return 0;
 }
 
-static void pru_rproc_remove(struct platform_device *pdev)
-{
-	struct device *dev = &pdev->dev;
-	struct rproc *rproc = platform_get_drvdata(pdev);
-
-	dev_dbg(dev, "%s: removing rproc %s\n", __func__, rproc->name);
-}
-
 static const struct pru_private_data pru_data = {
 	.type = PRU_TYPE_PRU,
 };
@@ -1217,7 +1208,6 @@ static struct platform_driver pru_rproc_driver = {
 		.suppress_bind_attrs = true,
 	},
 	.probe  = pru_rproc_probe,
-	.remove = pru_rproc_remove,
 };
 module_platform_driver(pru_rproc_driver);
 

@@ -28,7 +28,7 @@ The layout follows TI's [open-pru](https://github.com/TexasInstruments/open-pru)
 
 | Processor | Board | Software |
 | --- | --- | --- |
-| J721E (TDA4VM) | BeagleBone AI-64 | TI PRU CGT 2.3.3, the PRU Software Support Package at the commit `build.sh` pins, Linux 6.18 (BeagleBoard's or TI's) |
+| J721E (TDA4VM) | BeagleBone AI-64 | TI PRU CGT 2.3.3, the PRU Software Support Package at the commit `build.sh` pins, Linux 7.3 (BeagleBoard's or TI's) |
 
 ## The waveform
 

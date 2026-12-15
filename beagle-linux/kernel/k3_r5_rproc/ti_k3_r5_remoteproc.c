@@ -5,8 +5,8 @@
  * Copyright (C) 2017-2022 Texas Instruments Incorporated - https://www.ti.com/
  *	Suman Anna <s-anna@ti.com>
  *
- * Linux v6.18.55 drivers/remoteproc/ti_k3_r5_remoteproc.c, for the
- * BeagleBone AI-64 6.18.55-arm64-k3 kernel. One change: in split mode,
+ * Linux v7.3 drivers/remoteproc/ti_k3_r5_remoteproc.c, for the
+ * BeagleBone AI-64 v7.3-arm64-k3 kernel. One change: in split mode,
  * stopping a core asserts its local reset but does not power the core
  * module off (no TI-SCI put_device). On J721E that power-off is NACKed and
  * leaves the core's LPSC stuck in transition, so the core cannot be started
@@ -1078,11 +1078,9 @@ static int k3_r5_cluster_rproc_init(struct platform_device *pdev)
 		}
 
 		kproc->reset = devm_reset_control_get_exclusive(cdev, NULL);
-		if (IS_ERR_OR_NULL(kproc->reset)) {
-			ret = PTR_ERR_OR_ZERO(kproc->reset);
-			if (!ret)
-				ret = -ENODEV;
-			dev_err_probe(cdev, ret, "failed to get reset handle\n");
+		if (IS_ERR(kproc->reset)) {
+			ret = dev_err_probe(cdev, PTR_ERR(kproc->reset),
+					    "failed to get reset handle\n");
 			goto out;
 		}
 

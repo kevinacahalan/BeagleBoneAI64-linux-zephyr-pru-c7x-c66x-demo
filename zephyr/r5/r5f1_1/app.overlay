@@ -43,7 +43,7 @@
 };
 
 /* The board puts the mailbox on VIM 256, which nothing routes to. */
-&mbox2 {
+&main_mbox2 {
 	interrupts = <0 228 IRQ_TYPE_LEVEL IRQ_DEFAULT_PRIORITY>;
 };
 
